@@ -1,0 +1,179 @@
+<idea-plugin>
+    <id>pub.izumi.ezcr</id>
+    <name>EzCR - Easy Code Review</name>
+    <vendor url="https://github.com/wpblank/ezcr">izumi</vendor>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>Git4Idea</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="pub.izumi.ezcr.service.EzCrStartupActivity"/>
+
+        <toolWindow
+            id="EzCR"
+            anchor="bottom"
+            icon="/icons/ezcrToolWindow.svg"
+            factoryClass="pub.izumi.ezcr.ui.toolwindow.EzCrToolWindowFactory"
+            canCloseContents="false"/>
+
+        <statusBarWidgetFactory
+            id="EzCrStatusBarWidget"
+            implementation="pub.izumi.ezcr.ui.statusbar.EzCrStatusBarWidgetFactory"/>
+
+        <projectViewNodeDecorator
+            implementation="pub.izumi.ezcr.ui.projectview.EzCrProjectViewNodeDecorator"/>
+
+        <projectConfigurable
+            parentId="tools"
+            id="pub.izumi.ezcr.settings"
+            displayName="EzCR Code Review"
+            instance="pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable"/>
+
+        <notificationGroup
+            id="EzCR.Notifications"
+            displayType="BALLOON"/>
+    </extensions>
+
+    <actions>
+        <!-- Git History (Git -> Log) Branch Tree & Git Branches Popup baseline actions -->
+        <group id="EzCR.GitBranchBaselineGroup" popup="false">
+            <separator/>
+            <action
+                id="EzCR.Git.SetBranchAsBaseline"
+                class="pub.izumi.ezcr.actions.SetGitBranchAsBaselineAction"
+                text="EzCR: 以此分支创建 Review 基线"
+                description="Set selected Git branch or tag as the active EzCR Review Baseline"/>
+            <action
+                id="EzCR.ClearBaseline"
+                class="pub.izumi.ezcr.actions.CloseActiveBaselineAction"
+                text="EzCR: 关闭当前 Review 基线"
+                description="Close currently active EzCR Review Baseline"/>
+            <separator/>
+            <add-to-group group-id="Git.Branch" anchor="last"/>
+            <add-to-group group-id="Vcs.Log.BranchActionsGroup" anchor="last"/>
+        </group>
+
+        <!-- Git History (Git -> Log) Commit Graph Table right-click baseline actions -->
+        <group
+            id="EzCR.Git.LogContextMenuGroup"
+            class="pub.izumi.ezcr.actions.GitLogContextBaselineActionGroup"
+            popup="false">
+            <add-to-group group-id="Vcs.Log.ContextMenu" anchor="last"/>
+        </group>
+
+        <!-- Core line-level review actions with customizable default shortcuts -->
+        <action
+            id="EzCR.MarkLinesReviewed"
+            class="pub.izumi.ezcr.actions.MarkLinesReviewedAction"
+            text="EzCR: 标记为已 Review"
+            description="Mark selected changed lines as Reviewed">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift R"/>
+        </action>
+
+        <action
+            id="EzCR.ReleaseLinesReview"
+            class="pub.izumi.ezcr.actions.ReleaseLinesReviewAction"
+            text="EzCR: 释放 Review (恢复未审)"
+            description="Release Reviewed status on selected lines">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift U"/>
+        </action>
+
+        <action
+            id="EzCR.ToggleLinesReview"
+            class="pub.izumi.ezcr.actions.ToggleLinesReviewAction"
+            text="EzCR: 切换选中行 Review 状态"
+            description="Toggle Reviewed / Unreviewed status on selected changed lines">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift K"/>
+        </action>
+
+        <action
+            id="EzCR.NextUnreviewedChange"
+            class="pub.izumi.ezcr.actions.NextUnreviewedChangeAction"
+            text="EzCR: 跳转到下一处未 Review 改动"
+            description="Jump to next unreviewed change">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift PERIOD"/>
+        </action>
+
+        <action
+            id="EzCR.PrevUnreviewedChange"
+            class="pub.izumi.ezcr.actions.PrevUnreviewedChangeAction"
+            text="EzCR: 跳转到上一处未 Review 改动"
+            description="Jump to previous unreviewed change">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift COMMA"/>
+        </action>
+
+        <action
+            id="EzCR.MarkCurrentFileReviewed"
+            class="pub.izumi.ezcr.actions.MarkCurrentFileReviewedAction"
+            text="EzCR: 标记当前文件全部已 Review"
+            description="Mark all changed lines in current file as Reviewed"/>
+
+        <action
+            id="EzCR.ReleaseCurrentFileReview"
+            class="pub.izumi.ezcr.actions.ReleaseCurrentFileReviewAction"
+            text="EzCR: 释放当前文件全部 Review"
+            description="Release all Reviewed marks in current file"/>
+
+        <action
+            id="EzCR.CompareFileWithBase"
+            class="pub.izumi.ezcr.actions.CompareFileWithBaseAction"
+            text="EzCR: 与当前 Review 基线对比 Diff"
+            description="Compare current file with active Review Baseline">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt shift D"/>
+        </action>
+
+        <action
+            id="EzCR.ToggleReviewHighlighting"
+            class="pub.izumi.ezcr.actions.ToggleReviewHighlightingAction"
+            text="EzCR: 开启/关闭编辑器 Review 高亮"
+            description="Toggle EzCR editor line highlighting"/>
+
+        <!-- Direct top-level Editor Right-Click Context Menu items for 1-click access -->
+        <group id="EzCR.EditorPopupDirectGroup" popup="false">
+            <separator/>
+            <reference ref="EzCR.MarkLinesReviewed"/>
+            <reference ref="EzCR.ReleaseLinesReview"/>
+            <group id="EzCR.EditorPopupMoreGroup" class="pub.izumi.ezcr.actions.EzCrActionGroup" popup="true" text="EzCR 代码 Review">
+                <reference ref="EzCR.ToggleLinesReview"/>
+                <separator/>
+                <reference ref="EzCR.NextUnreviewedChange"/>
+                <reference ref="EzCR.PrevUnreviewedChange"/>
+                <separator/>
+                <reference ref="EzCR.MarkCurrentFileReviewed"/>
+                <reference ref="EzCR.ReleaseCurrentFileReview"/>
+                <reference ref="EzCR.CompareFileWithBase"/>
+                <separator/>
+                <reference ref="EzCR.ToggleReviewHighlighting"/>
+                <reference ref="EzCR.ClearBaseline"/>
+            </group>
+            <separator/>
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+        </group>
+
+        <!-- Project View file tree right-click context menu -->
+        <group id="EzCR.ProjectViewPopupGroup" class="pub.izumi.ezcr.actions.EzCrActionGroup" popup="true" text="EzCR 代码 Review">
+            <reference ref="EzCR.MarkCurrentFileReviewed"/>
+            <reference ref="EzCR.ReleaseCurrentFileReview"/>
+            <reference ref="EzCR.CompareFileWithBase"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="CompareTwoFiles"/>
+        </group>
+
+        <!-- Tools main menu entry -->
+        <group id="EzCR.ToolsMenuGroup" class="pub.izumi.ezcr.actions.EzCrActionGroup" popup="true" text="EzCR 代码 Review">
+            <reference ref="EzCR.MarkLinesReviewed"/>
+            <reference ref="EzCR.ReleaseLinesReview"/>
+            <reference ref="EzCR.ToggleLinesReview"/>
+            <separator/>
+            <reference ref="EzCR.NextUnreviewedChange"/>
+            <reference ref="EzCR.PrevUnreviewedChange"/>
+            <separator/>
+            <reference ref="EzCR.MarkCurrentFileReviewed"/>
+            <reference ref="EzCR.ReleaseCurrentFileReview"/>
+            <reference ref="EzCR.CompareFileWithBase"/>
+            <separator/>
+            <reference ref="EzCR.ToggleReviewHighlighting"/>
+            <reference ref="EzCR.ClearBaseline"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+    </actions>
+</idea-plugin>

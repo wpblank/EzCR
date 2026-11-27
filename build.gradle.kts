@@ -1,0 +1,76 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+
+plugins {
+    alias(libs.plugins.kotlin)
+    alias(libs.plugins.intellijPlatform)
+}
+
+group = providers.gradleProperty("pluginGroup").get()
+version = providers.gradleProperty("pluginVersion").get()
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_21)
+        apiVersion.set(KotlinVersion.KOTLIN_2_1)
+        languageVersion.set(KotlinVersion.KOTLIN_2_1)
+    }
+}
+
+repositories {
+    maven("https://repo.huaweicloud.com/repository/maven/")
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
+}
+
+dependencies {
+    intellijPlatform {
+        intellijIdeaCommunity(providers.gradleProperty("platformVersion")) {
+            useInstaller = false
+        }
+        bundledPlugin("Git4Idea")
+        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
+    }
+    testImplementation(libs.junit)
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        id = "pub.izumi.ezcr"
+        name = "EzCR - Easy Code Review"
+        version = project.version.toString()
+        description = """
+            Lightweight, line-level Code Review assistant for IntelliJ-based IDEs.<br/>
+            Select <b>any branch or commit directly in IDEA's Git History (Git Log)</b> to create your Review Baseline,
+            and mark changed lines across your workspace as <b>Reviewed</b> or <b>Unreviewed</b> without touching local Git status.<br/><br/>
+            <ul>
+                <li><b>Create Baseline from Git History:</b> Right-click any local/remote branch or commit in Git Log to set your Review Baseline.</li>
+                <li><b>Zero Git Pollution:</b> Review progress is stored strictly in local IDE workspace state and never alters Git staging, commits, or working tree status.</li>
+                <li><b>Three Clear Visual States:</b> Normal baseline code, Changed &amp; Unreviewed lines, and Changed &amp; Reviewed lines.</li>
+                <li><b>Quick Actions &amp; Shortcuts:</b> Select single or multiple lines and right-click (or press shortcuts) to mark or release review status.</li>
+            </ul>
+        """.trimIndent()
+        changeNotes = """
+            <h3>0.1.0</h3>
+            <ul>
+                <li>Create or switch Review Baselines directly from any branch or commit in IDEA Git History (Git Log) or Git Branches popup.</li>
+                <li>Line-level three-state editor highlighting, interactive hunk diff preview popup, and scrollbar overview stripes.</li>
+                <li>Multi-line selection right-click actions and customizable Keymap shortcuts for marking/releasing review.</li>
+                <li>EzCR Tool Window, Status Bar widget, Project View indicators, and zero interference with local Git state.</li>
+            </ul>
+        """.trimIndent()
+        vendor {
+            name = "izumi"
+            url = "https://github.com/wpblank/ezcr"
+        }
+        ideaVersion {
+            sinceBuild = providers.gradleProperty("pluginSinceBuild")
+            untilBuild = provider { null }
+        }
+    }
+
+    buildSearchableOptions = false
+}
