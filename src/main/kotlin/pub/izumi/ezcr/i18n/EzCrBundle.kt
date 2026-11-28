@@ -101,6 +101,9 @@ object EzCrBundle {
         "tw.fetchRunning" to "正在执行 Git Fetch 更新远端分支...",
         "tw.fetchDone" to "远端分支已更新，Review 基线对比已刷新",
         "tw.refresh" to "刷新基线对比列表",
+        "tw.refresh.scanning" to "正在查找相对 {0} 的变更",
+        "tw.refresh.comparing" to "正在与 {0} 对比",
+        "tw.refresh.files" to "{0} / {1} 个文件",
         "tw.filterUnreviewed" to "仅显示未完成 Review 的文件",
         "tw.nextUnreviewed" to "下一处未 Review 改动",
         "tw.markSelectedFiles" to "标记选中文件已 Review",
@@ -127,6 +130,8 @@ object EzCrBundle {
         // Status Bar & Project View
         "status.noGit" to "EzCR: 无 Git",
         "status.noBaseline" to "EzCR: 未设基线",
+        "status.refresh.scanning" to "EzCR: 正在查找变更",
+        "status.refresh.comparing" to "EzCR: 正在对比 {0}/{1}",
         "status.off" to "EzCR: 已隐藏高亮 ({0})",
         "status.clean" to "EzCR: {0} (无改动)",
         "status.allReviewed" to "EzCR: {0} ✓ 全部已审 ({1})",
@@ -139,6 +144,7 @@ object EzCrBundle {
         // Notifications / Hints
         "notify.allReviewed" to "所有相对于基线 {0} 的改动均已完成 Review！",
         "notify.noBaselineYet" to "请先在 Git 历史 (Git Log) 中右键选择一个分支创建 Review 基线",
+        "notify.refreshFailed" to "EzCR 对比刷新失败。详情见 IDEA 日志。",
         "notify.baselineCreated" to "已创建 EzCR Review 基线: {0}",
         "notify.baselineCleared" to "已关闭当前 EzCR Review 基线（历史已审进度已保留）",
 
@@ -148,6 +154,7 @@ object EzCrBundle {
         "settings.targetBranch" to "当前激活基线 (留空表示未开启基线):",
         "settings.targetBranch.hint" to "推荐操作：直接在 IDEA 的 Git 历史 (Git -> Log) 界面右键任意分支或提交，点击「创建 Review 基线」即可随时建立或切换基线。",
         "settings.comparisonMode" to "基线对比模式:",
+        "settings.includeUntracked" to "在基线对比中包含未跟踪文件",
         "settings.ignoreWhitespace" to "忽略行首尾空白字符差异 (Ignore Trimming Whitespace)",
         "settings.section.ui" to "界面与编辑器高亮设置",
         "settings.language" to "插件界面语言:",
@@ -241,6 +248,9 @@ object EzCrBundle {
         "tw.fetchRunning" to "Running Git Fetch...",
         "tw.fetchDone" to "Remote refs updated and review baseline refreshed",
         "tw.refresh" to "Refresh Changed Files",
+        "tw.refresh.scanning" to "Finding changes against {0}",
+        "tw.refresh.comparing" to "Comparing against {0}",
+        "tw.refresh.files" to "{0} / {1} files",
         "tw.filterUnreviewed" to "Show Only Unreviewed Files",
         "tw.nextUnreviewed" to "Jump to Next Unreviewed Change",
         "tw.markSelectedFiles" to "Mark Selected File(s) Reviewed",
@@ -267,6 +277,8 @@ object EzCrBundle {
         // Status Bar & Project View
         "status.noGit" to "EzCR: No Git",
         "status.noBaseline" to "EzCR: No Baseline",
+        "status.refresh.scanning" to "EzCR: Finding changes",
+        "status.refresh.comparing" to "EzCR: Comparing {0}/{1}",
         "status.off" to "EzCR: Muted ({0})",
         "status.clean" to "EzCR: {0} (Clean)",
         "status.allReviewed" to "EzCR: {0} ✓ All Reviewed ({1})",
@@ -279,6 +291,7 @@ object EzCrBundle {
         // Notifications / Hints
         "notify.allReviewed" to "All changes compared to baseline {0} have been reviewed!",
         "notify.noBaselineYet" to "Please right-click a branch in Git History (Git Log) to create a Review Baseline first.",
+        "notify.refreshFailed" to "EzCR could not refresh the comparison. See the IDEA log for details.",
         "notify.baselineCreated" to "EzCR Review Baseline created: {0}",
         "notify.baselineCleared" to "Closed active EzCR Review Baseline (saved progress is preserved)",
 
@@ -288,6 +301,7 @@ object EzCrBundle {
         "settings.targetBranch" to "Active baseline ref (empty = no baseline):",
         "settings.targetBranch.hint" to "Tip: Right-click any branch or commit in IDEA's Git History (Git -> Log) and select 'Create Review Baseline' anytime.",
         "settings.comparisonMode" to "Baseline comparison mode:",
+        "settings.includeUntracked" to "Include untracked files in baseline comparison",
         "settings.ignoreWhitespace" to "Ignore leading/trailing whitespace differences",
         "settings.section.ui" to "Editor Highlighting & UI",
         "settings.language" to "Plugin UI Language:",

@@ -31,6 +31,7 @@ class EzCrSettingsService(private val project: Project) :
         var targetBranch: String = NO_BASELINE
         var targetDisplayLabel: String = ""
         var comparisonMode: ComparisonMode = ComparisonMode.MERGE_BASE
+        var includeUntrackedFiles: Boolean = false
         var language: UiLanguage = UiLanguage.ZH_CN
         var highlightingEnabled: Boolean = true
         var showLineBackground: Boolean = true

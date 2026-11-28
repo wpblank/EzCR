@@ -18,6 +18,7 @@ import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
+import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import java.awt.event.MouseEvent
@@ -50,7 +51,8 @@ class EzCrStatusBarWidget(private val project: Project) :
         this.statusBar = statusBar
         EzCrProjectService.getInstance(project).initializeIfNeeded()
 
-        project.messageBus.connect(this).subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+        val connection = project.messageBus.connect(this)
+        connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onReviewSummaryUpdated() {
                 this@EzCrStatusBarWidget.statusBar?.updateWidget(WIDGET_ID)
             }
@@ -59,10 +61,21 @@ class EzCrStatusBarWidget(private val project: Project) :
                 this@EzCrStatusBarWidget.statusBar?.updateWidget(WIDGET_ID)
             }
         })
+        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener {
+            this.statusBar?.updateWidget(WIDGET_ID)
+        })
     }
 
     override fun getSelectedValue(): String {
-        val summary = EzCrProjectService.getInstance(project).getLatestSummary()
+        val service = EzCrProjectService.getInstance(project)
+        service.refreshProgress?.let { progress ->
+            return if (progress.totalFiles == null) {
+                EzCrBundle.msg("status.refresh.scanning")
+            } else {
+                EzCrBundle.msg("status.refresh.comparing", progress.processedFiles, progress.totalFiles)
+            }
+        }
+        val summary = service.getLatestSummary()
         val settings = EzCrSettingsService.getInstance(project).currentState
 
         if (!summary.hasGitRepo) {
@@ -85,7 +98,11 @@ class EzCrStatusBarWidget(private val project: Project) :
     }
 
     override fun getTooltipText(): String {
-        val summary = EzCrProjectService.getInstance(project).getLatestSummary()
+        val service = EzCrProjectService.getInstance(project)
+        service.refreshProgress?.let {
+            return EzCrBundle.msg(if (it.totalFiles == null) "tw.refresh.scanning" else "tw.refresh.comparing", it.baselineLabel)
+        }
+        val summary = service.getLatestSummary()
         if (!summary.hasActiveBaseline) {
             return EzCrBundle.msg("status.tooltip.noBaseline")
         }

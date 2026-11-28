@@ -42,6 +42,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
     private val targetBranchField = JBTextField(24)
     private val modeCombo = ComboBox<ModeOption>()
+    private val includeUntrackedCheck = JBCheckBox()
     private val ignoreWhitespaceCheck = JBCheckBox()
     private val languageCombo = ComboBox<LangOption>()
 
@@ -75,6 +76,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             )
         )
 
+        includeUntrackedCheck.text = EzCrBundle.msg("settings.includeUntracked")
         ignoreWhitespaceCheck.text = EzCrBundle.msg("settings.ignoreWhitespace")
         enableHighlightCheck.text = EzCrBundle.msg("settings.enableHighlight")
         showLineBgCheck.text = EzCrBundle.msg("settings.showLineBg")
@@ -131,6 +133,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             .addLabeledComponent(EzCrBundle.msg("settings.targetBranch"), branchRow)
             .addComponentToRightColumn(hintLabel)
             .addLabeledComponent(EzCrBundle.msg("settings.comparisonMode"), modeCombo)
+            .addComponent(includeUntrackedCheck)
             .addComponent(ignoreWhitespaceCheck)
             .addVerticalGap(8)
             .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.ui")))
@@ -165,6 +168,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         if (targetBranchField.text.trim() != s.targetBranch) return true
         if ((modeCombo.selectedItem as? ModeOption)?.mode != s.comparisonMode) return true
         if ((languageCombo.selectedItem as? LangOption)?.lang != s.language) return true
+        if (includeUntrackedCheck.isSelected != s.includeUntrackedFiles) return true
         if (ignoreWhitespaceCheck.isSelected != s.ignoreTrimWhitespace) return true
         if (enableHighlightCheck.isSelected != s.highlightingEnabled) return true
         if (showLineBgCheck.isSelected != s.showLineBackground) return true
@@ -195,6 +199,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             }
             (modeCombo.selectedItem as? ModeOption)?.let { s.comparisonMode = it.mode }
             (languageCombo.selectedItem as? LangOption)?.let { s.language = it.lang }
+            s.includeUntrackedFiles = includeUntrackedCheck.isSelected
             s.ignoreTrimWhitespace = ignoreWhitespaceCheck.isSelected
             s.highlightingEnabled = enableHighlightCheck.isSelected
             s.showLineBackground = showLineBgCheck.isSelected
@@ -258,6 +263,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
                 break
             }
         }
+        includeUntrackedCheck.isSelected = s.includeUntrackedFiles
         ignoreWhitespaceCheck.isSelected = s.ignoreTrimWhitespace
         enableHighlightCheck.isSelected = s.highlightingEnabled
         showLineBgCheck.isSelected = s.showLineBackground

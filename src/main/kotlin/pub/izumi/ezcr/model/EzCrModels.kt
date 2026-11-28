@@ -217,6 +217,12 @@ data class FileReviewSnapshot(
     }
 }
 
+data class BaselineRefreshProgress(
+    val baselineLabel: String,
+    val processedFiles: Int = 0,
+    val totalFiles: Int? = null
+)
+
 /**
  * Project-wide review summary across all changed files in Git repositories.
  */

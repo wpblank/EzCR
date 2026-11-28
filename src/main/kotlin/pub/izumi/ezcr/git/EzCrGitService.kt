@@ -6,22 +6,27 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.VcsException
 import com.intellij.openapi.vfs.VirtualFile
-import pub.izumi.ezcr.model.ComparisonMode
-import pub.izumi.ezcr.model.FileChangeType
+import com.intellij.util.ArrayUtil
+import com.intellij.vcsUtil.VcsFileUtil
+import git4idea.GitUtil
 import git4idea.commands.Git
+import git4idea.commands.GitBinaryHandler
 import git4idea.commands.GitCommand
+import git4idea.commands.GitHandlerInputProcessorUtil
 import git4idea.commands.GitLineHandler
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import git4idea.util.GitFileUtils
+import pub.izumi.ezcr.model.ComparisonMode
+import pub.izumi.ezcr.model.FileChangeType
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
-import java.util.Collections
+import java.util.UUID
 
 /**
  * Read-only Git baseline interrogation service.
  *
- * Strictly executes read-only Git queries (`rev-parse`, `merge-base`, `diff`, `ls-files`, `cat-file`)
+ * Strictly executes read-only Git queries (`rev-parse`, `merge-base`, `diff`, `ls-files`, `check-ignore`, `cat-file`)
  * off the EDT and caches immutable `<commitSha>:<path>` blobs in memory for zero-latency editor switching.
  * Never mutates Git staging area, branches, stashes, or working tree files.
  */
@@ -49,14 +54,16 @@ class EzCrGitService(private val project: Project) {
         data class Text(val content: String) : BaseBlobResult()
     }
 
-    // Immutable blob cache keyed by "$repoRootPath|$commitSha|$relativePath"
-    private val blobCache: MutableMap<String, BaseBlobResult> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, BaseBlobResult>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BaseBlobResult>?): Boolean {
-                return size > 400
-            }
-        }
-    )
+    private data class BlobKey(val root: VirtualFile, val revision: String, val path: String)
+
+    private class Blob(val bytes: ByteArray) {
+        val binary = isProbablyBinary(bytes)
+    }
+
+    private data class BlobRequest(val key: BlobKey, val hash: String)
+
+    private val blobCache = LinkedHashMap<BlobKey, Blob?>(256, 0.75f, true)
+    private var cachedBlobBytes = 0
 
     fun getRepositories(): List<GitRepository> {
         if (project.isDisposed) return emptyList()
@@ -142,17 +149,22 @@ class EzCrGitService(private val project: Project) {
 
     /**
      * Lists all files changed between [baseCommitHash] and the live working tree (including
-     * committed branch changes, staged index changes, unstaged edits, and non-ignored untracked files).
+     * committed branch changes, staged index changes, and unstaged edits to tracked files).
+     * Non-ignored untracked files are included only when explicitly requested.
      */
     fun listChangedFilesAgainstWorkingTree(
         repo: GitRepository,
-        baseCommitHash: String
+        baseCommitHash: String,
+        includeUntrackedFiles: Boolean = false
     ): List<RawChangedFile> {
         val results = LinkedHashMap<String, RawChangedFile>()
 
         // 1. Tracked changes between baseCommitHash and current working tree
-        val diffHandler = GitLineHandler(project, repo.root, GitCommand.DIFF).apply {
+        val diffHandler = GitLineHandler(
+            project, repo.root, GitCommand.DIFF, PATH_OUTPUT_CONFIG + "diff.autoRefreshIndex=false"
+        ).apply {
             setSilent(true)
+            setCharset(Charsets.UTF_8)
             addParameters("--name-status", "--find-renames", baseCommitHash, "--")
         }
         val diffRes = Git.getInstance().runCommand(diffHandler)
@@ -165,25 +177,47 @@ class EzCrGitService(private val project: Project) {
             log.warn("EzCR git diff --name-status failed: ${diffRes.errorOutputAsJoinedString}")
         }
 
-        // 2. Untracked, non-ignored working tree files (newly created files not yet git-added)
-        val untrackedHandler = GitLineHandler(project, repo.root, GitCommand.LS_FILES).apply {
-            setSilent(true)
-            addParameters("--others", "--exclude-standard")
-        }
-        val untrackedRes = Git.getInstance().runCommand(untrackedHandler)
-        if (untrackedRes.success()) {
-            for (rawLine in untrackedRes.output) {
-                val path = unescapeGitPath(rawLine.trim())
-                if (path.isNotEmpty() && !results.containsKey(path)) {
-                    results[path] = RawChangedFile(
-                        relativePath = path,
-                        changeType = FileChangeType.ADDED
-                    )
+        if (includeUntrackedFiles) {
+            val untrackedHandler = GitLineHandler(project, repo.root, GitCommand.LS_FILES, PATH_OUTPUT_CONFIG).apply {
+                setSilent(true)
+                setCharset(Charsets.UTF_8)
+                addParameters("--others", "--exclude-standard")
+            }
+            val untrackedRes = Git.getInstance().runCommand(untrackedHandler)
+            if (untrackedRes.success()) {
+                for (rawLine in untrackedRes.output) {
+                    val path = unescapeGitPath(rawLine)
+                    if (path.isNotEmpty()) {
+                        results.putIfAbsent(path, RawChangedFile(relativePath = path, changeType = FileChangeType.ADDED))
+                    }
                 }
             }
         }
 
         return results.values.sortedBy { it.relativePath }
+    }
+
+    /** Checks only the requested editor paths against Git's index. */
+    fun findTrackedPaths(repoRoot: VirtualFile, relativePaths: Collection<String>): Set<String> {
+        if (relativePaths.isEmpty()) return emptySet()
+        val requestedPaths = relativePaths.toSet()
+        val pathspecs = requestedPaths.map { ":(literal)$it" }
+        return buildSet {
+            for (chunk in VcsFileUtil.chunkArguments(pathspecs)) {
+                val handler = GitLineHandler(project, repoRoot, GitCommand.LS_FILES, PATH_OUTPUT_CONFIG).apply {
+                    setSilent(true)
+                    setCharset(Charsets.UTF_8)
+                    addParameters("--cached", "--")
+                    addParameters(chunk)
+                }
+                val result = Git.getInstance().runCommand(handler)
+                if (result.success()) {
+                    result.output.asSequence().map(::unescapeGitPath).filterTo(this) { it in requestedPaths }
+                } else {
+                    log.warn("EzCR git ls-files --cached failed: ${result.errorOutputAsJoinedString}")
+                }
+            }
+        }
     }
 
     /**
@@ -195,35 +229,132 @@ class EzCrGitService(private val project: Project) {
         relativePath: String,
         preferredCharset: Charset = StandardCharsets.UTF_8
     ): BaseBlobResult {
-        val cacheKey = "${repoRoot.path}|$baseCommitHash|$relativePath"
-        blobCache[cacheKey]?.let { return it }
-
-        val computed = try {
-            val bytes = GitFileUtils.getFileContent(project, repoRoot, baseCommitHash, relativePath)
-            if (isProbablyBinary(bytes)) {
-                BaseBlobResult.Binary
-            } else {
-                BaseBlobResult.Text(String(bytes, preferredCharset))
+        val key = BlobKey(repoRoot, baseCommitHash, relativePath)
+        val (cached, cachedBlob) = synchronized(blobCache) { blobCache.containsKey(key) to blobCache[key] }
+        val blob = if (cached) cachedBlob else try {
+            Blob(GitFileUtils.getFileContent(project, repoRoot, baseCommitHash, relativePath)).also {
+                rememberBlob(key, it)
             }
         } catch (_: VcsException) {
-            // File did not exist at baseCommitHash (newly added file)
-            BaseBlobResult.Absent
-        } catch (t: Throwable) {
-            log.debug("EzCR base content lookup absent/error for $relativePath @ $baseCommitHash", t)
-            BaseBlobResult.Absent
+            null
         }
-
-        blobCache[cacheKey] = computed
-        return computed
+        return when {
+            blob == null -> BaseBlobResult.Absent
+            blob.binary -> BaseBlobResult.Binary
+            else -> BaseBlobResult.Text(String(blob.bytes, preferredCharset))
+        }
     }
 
-    fun isFileIgnoredOrUntrackedCheck(repoRoot: VirtualFile, relativePath: String): Boolean {
-        val checkIgnore = GitLineHandler(project, repoRoot, GitCommand.CHECK_IGNORE).apply {
+    fun preloadBaseFiles(repoRoot: VirtualFile, revision: String, paths: Set<String>) {
+        val keys = paths.asSequence()
+            .filter { '\n' !in it && '\r' !in it && !it.first().isWhitespace() }
+            .map { BlobKey(repoRoot, revision, it) }
+            .filterNot { synchronized(blobCache) { blobCache.containsKey(it) } }
+            .toList()
+        if (keys.size < 2) return
+
+        val metadata = GitLineHandler(project, repoRoot, GitCommand.CAT_FILE).apply {
             setSilent(true)
-            addParameters("-q", "--", relativePath)
+            setCharset(Charsets.UTF_8)
+            addParameters("--batch-check", "-z")
+            setInputProcessor(GitHandlerInputProcessorUtil.writeLines(
+                keys.map { "$revision:${it.path}" }, "\u0000", Charsets.UTF_8, false
+            ))
         }
-        // git check-ignore exits 0 if ignored!
-        return Git.getInstance().runCommand(checkIgnore).exitCode == 0
+        val result = Git.getInstance().runCommand(metadata)
+        if (!result.success() || result.output.size != keys.size) return
+
+        val batch = ArrayList<BlobRequest>()
+        var batchBytes = 0
+        for ((key, line) in keys.zip(result.output)) {
+            if (line == "$revision:${key.path} missing") {
+                rememberBlob(key, null)
+                continue
+            }
+            val fields = line.split(' ')
+            if (fields.size != 3 || fields[1] != "blob") continue
+            val size = fields[2].toIntOrNull()?.takeIf { it in 0..MAX_BATCH_BYTES } ?: continue
+            if (batchBytes + size > MAX_BATCH_BYTES) {
+                loadBlobBatch(repoRoot, batch)
+                batch.clear()
+                batchBytes = 0
+            }
+            batch.add(BlobRequest(key, fields[0]))
+            batchBytes += size
+        }
+        if (batch.isNotEmpty()) loadBlobBatch(repoRoot, batch)
+    }
+
+    private fun loadBlobBatch(repoRoot: VirtualFile, batch: List<BlobRequest>) {
+        // Smudge/textconv filters can change the byte count in the response.
+        val marker = "\u0001${UUID.randomUUID()}"
+        val separator = marker.toByteArray(Charsets.UTF_8)
+        val requests = batch.map { "${it.hash} ${it.key.path}" }
+        val handler = GitBinaryHandler(project, repoRoot, GitCommand.CAT_FILE).apply {
+            setSilent(true)
+            GitFileUtils.addTextConvParameters(project, this, false)
+            addParameters("--batch=$marker%(objectname) %(rest)", "-z")
+            setInputProcessor(GitHandlerInputProcessorUtil.writeLines(requests, "\u0000", Charsets.UTF_8, false))
+        }
+        val output = try {
+            handler.run()
+        } catch (e: VcsException) {
+            log.debug("EzCR could not batch-read baseline files", e)
+            return
+        }
+        var offset = 0
+        for ((request, name) in batch.zip(requests)) {
+            val header = "$marker$name\n".toByteArray(Charsets.UTF_8)
+            if (!ArrayUtil.startsWith(output, offset, header)) return
+            val from = offset + header.size
+            val nextHeader = ArrayUtil.indexOf(output, separator, from)
+            offset = if (nextHeader < 0) output.size else nextHeader
+            if (offset <= from || output[offset - 1] != '\n'.code.toByte()) return
+            rememberBlob(request.key, Blob(output.copyOfRange(from, offset - 1)))
+        }
+    }
+
+    private fun rememberBlob(key: BlobKey, blob: Blob?) {
+        val size = blob?.bytes?.size ?: 0
+        if (size > MAX_BATCH_BYTES) return
+        synchronized(blobCache) {
+            cachedBlobBytes -= blobCache.put(key, blob)?.bytes?.size ?: 0
+            cachedBlobBytes += size
+            val oldest = blobCache.entries.iterator()
+            while (blobCache.size > 400 || cachedBlobBytes > 64 * 1024 * 1024) {
+                cachedBlobBytes -= oldest.next().value?.bytes?.size ?: 0
+                oldest.remove()
+            }
+        }
+    }
+
+    /** Matches working-tree ignore rules even for paths tracked in the index or baseline. */
+    fun findIgnoredPaths(repoRoot: VirtualFile, relativePaths: Set<String>): Set<String> {
+        if (relativePaths.isEmpty()) return emptySet()
+
+        // A leading ./ keeps filenames starting with ':' from being interpreted as pathspecs.
+        val paths = relativePaths.map { "./$it" }
+        val handler = GitBinaryHandler(project, repoRoot, GitCommand.CHECK_IGNORE).apply {
+            setSilent(true)
+            addParameters("--no-index", "--stdin", "-z")
+            setInputProcessor(GitHandlerInputProcessorUtil.writeLines(paths, "\u0000", Charsets.UTF_8, false))
+        }
+        return try {
+            handler.run().toString(Charsets.UTF_8).splitToSequence('\u0000')
+                .filter { it.isNotEmpty() }
+                .map { it.removePrefix("./") }
+                .toSet()
+        } catch (e: VcsException) {
+            log.warn("EzCR git check-ignore failed", e)
+            // Git can reject a deleted path whose former parent is now a symlink. Check the other paths.
+            relativePaths.filterTo(mutableSetOf()) { path ->
+                val singlePathHandler = GitLineHandler(project, repoRoot, GitCommand.CHECK_IGNORE).apply {
+                    setSilent(true)
+                    addParameters("--no-index", "--quiet", "--", "./$path")
+                }
+                Git.getInstance().runCommand(singlePathHandler).success()
+            }
+        }
     }
 
     private fun revParseQuiet(repoRoot: VirtualFile, ref: String): String? {
@@ -247,6 +378,9 @@ class EzCrGitService(private val project: Project) {
     }
 
     companion object {
+        private const val MAX_BATCH_BYTES = 16 * 1024 * 1024
+        private val PATH_OUTPUT_CONFIG = listOf("core.quotepath=false")
+
         fun getInstance(project: Project): EzCrGitService = project.service()
 
         fun isProbablyBinary(bytes: ByteArray): Boolean {
@@ -294,14 +428,6 @@ class EzCrGitService(private val project: Project) {
             }
         }
 
-        fun unescapeGitPath(raw: String): String {
-            val trimmed = raw.trim()
-            if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-                return trimmed.substring(1, trimmed.length - 1)
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-            }
-            return trimmed
-        }
+        fun unescapeGitPath(raw: String): String = GitUtil.unescapePath(raw)
     }
 }

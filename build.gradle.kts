@@ -54,6 +54,15 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.1.2</h3>
+            <ul>
+                <li>Compare Git-tracked files by default. Untracked files can be enabled in project settings.</li>
+            </ul>
+            <h3>0.1.1</h3>
+            <ul>
+                <li>Fix baseline refresh compatibility with IntelliJ IDEA 2026.3.</li>
+                <li>Honor Git ignore rules, read baseline files in batches, and display refresh progress.</li>
+            </ul>
             <h3>0.1.0</h3>
             <ul>
                 <li>Create or switch Review Baselines directly from any branch or commit in IDEA Git History (Git Log) or Git Branches popup.</li>

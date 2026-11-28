@@ -35,6 +35,7 @@ import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
+import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
@@ -47,6 +48,7 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.Box
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -90,6 +92,13 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
 
     private val summaryLabel = JBLabel()
+    private val refreshLabel = JBLabel()
+    private val refreshBar = JProgressBar().apply { isStringPainted = true }
+    private val refreshRow = JPanel(BorderLayout(JBUI.scale(10), 0)).apply {
+        isOpaque = false
+        add(refreshLabel, BorderLayout.WEST)
+        add(refreshBar, BorderLayout.CENTER)
+    }
 
     init {
         val topContainer = JPanel(BorderLayout(0, JBUI.scale(4))).apply {
@@ -118,7 +127,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             add(summaryLabel, BorderLayout.WEST)
             add(progressBar, BorderLayout.CENTER)
         }
-        topContainer.add(progressRow, BorderLayout.SOUTH)
+        topContainer.add(Box.createVerticalBox().apply {
+            add(progressRow)
+            add(refreshRow)
+        }, BorderLayout.SOUTH)
 
         val mainPanel = JPanel(BorderLayout()).apply {
             add(topContainer, BorderLayout.NORTH)
@@ -128,7 +140,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         installListInteractions()
 
-        project.messageBus.connect(this).subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+        val connection = project.messageBus.connect(this)
+        connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onReviewSummaryUpdated() {
                 rebuildView()
             }
@@ -137,6 +150,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 rebuildView()
             }
         })
+        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { renderRefreshProgress() })
 
         rebuildView()
     }
@@ -394,8 +408,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
 
     private fun rebuildView() {
-        val summary = EzCrProjectService.getInstance(project).getLatestSummary()
+        val service = EzCrProjectService.getInstance(project)
+        val summary = service.getLatestSummary()
         val settings = EzCrSettingsService.getInstance(project).currentState
+        renderRefreshProgress()
 
         modeButton.text = if (settings.comparisonMode == ComparisonMode.MERGE_BASE) {
             EzCrBundle.msg("mode.mergeBase.short")
@@ -406,6 +422,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             EzCrBundle.msg("mode.mergeBase")
         } else {
             EzCrBundle.msg("mode.directTip")
+        }
+
+        if (settings.targetBranch.isNotBlank() && !service.isComparisonCurrent()) {
+            branchButton.text = "${settings.targetDisplayLabel.ifBlank { settings.targetBranch }} ▾"
+            branchButton.isEnabled = true
+            summaryLabel.text = ""
+            progressBar.isVisible = false
+            fileList.emptyText.text = ""
+            listModel.clear()
+            return
         }
 
         if (!summary.hasGitRepo) {
@@ -491,8 +517,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         listModel.clear()
         val indicesToSelect = ArrayList<Int>()
+        listModel.addAll(visibleFiles)
         visibleFiles.forEachIndexed { idx, snap ->
-            listModel.addElement(snap)
             if (previouslySelectedPaths.contains("${snap.repoRootPath}::${snap.relativePath}")) {
                 indicesToSelect.add(idx)
             }
@@ -500,6 +526,22 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         if (indicesToSelect.isNotEmpty()) {
             fileList.selectedIndices = indicesToSelect.toIntArray()
         }
+    }
+
+    private fun renderRefreshProgress() {
+        val progress = EzCrProjectService.getInstance(project).refreshProgress
+        refreshRow.isVisible = progress != null
+        if (progress == null) return
+
+        val total = progress.totalFiles
+        refreshLabel.text = EzCrBundle.msg(
+            if (total == null) "tw.refresh.scanning" else "tw.refresh.comparing",
+            progress.baselineLabel
+        )
+        refreshBar.isIndeterminate = total == null
+        refreshBar.maximum = (total ?: 1).coerceAtLeast(1)
+        refreshBar.value = if (total == 0) 1 else progress.processedFiles
+        refreshBar.string = total?.let { EzCrBundle.msg("tw.refresh.files", progress.processedFiles, it) }.orEmpty()
     }
 
     override fun dispose() {}

@@ -5,8 +5,10 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
@@ -17,11 +19,15 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import git4idea.GitVcs
+import git4idea.GitReference
 import git4idea.actions.branch.GitBranchActionsDataKeys
 import git4idea.repo.GitRepositoryManager
+import pub.izumi.ezcr.git.EzCrGitService
+import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
+import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
@@ -117,7 +123,17 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 }
                 """.trimIndent() + "\n"
             )
-            runGit(repoDir, "add", "OrderService.java")
+            File(repoDir, ".gitignore").writeText("/scratch/\n")
+            val scratch = File(repoDir, "scratch").apply { mkdir() }
+            val ignoredTrackedFile = File(scratch, "Tracked.java").apply { writeText("class Tracked {}\n") }
+            val ignoredDeletedFile = File(scratch, "Deleted.java").apply { writeText("class Deleted {}\n") }
+            val nested = File(repoDir, "nested").apply { mkdir() }
+            File(nested, ".gitignore").writeText("*.tmp\n!保留 temporary.tmp\n")
+            val configFile = File(repoDir, "Config [sample].txt").apply { writeText("value=1\n") }
+            val cleanFile = File(repoDir, "Clean.java").apply { writeText("class Clean {}\n") }
+            File(repoDir, ".gitattributes").writeText("*.txt text eol=crlf\n")
+            runGit(repoDir, "add", "OrderService.java", ".gitignore", "nested/.gitignore", ".gitattributes", configFile.name, cleanFile.name)
+            runGit(repoDir, "add", "-f", "scratch/Tracked.java", "scratch/Deleted.java")
             runGit(repoDir, "commit", "-m", "Initial release-v2 baseline")
             runGit(repoDir, "remote", "add", "origin", "https://example.com/ezcr-test.git")
             val releaseBaseSha = runGit(repoDir, "rev-parse", "HEAD").trim()
@@ -148,7 +164,23 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 }
                 """.trimIndent() + "\n"
             )
-            File(repoDir, "AuditLog.java").writeText("public class AuditLog {}\n")
+            val auditLogFile = File(repoDir, "AuditLog.java").apply { writeText("public class AuditLog {}\n") }
+            val stagedFile = File(repoDir, "Staged.java").apply { writeText("class Staged {}\n") }
+            runGit(repoDir, "add", stagedFile.name)
+            val web = File(repoDir, "web").apply { mkdir() }
+            File(web, ".gitignore").writeText("node_modules\n")
+            runGit(repoDir, "add", "web/.gitignore")
+            val ignoredDependency = File(web, "node_modules/generated.js")
+            ignoredDependency.parentFile.mkdirs()
+            ignoredDependency.writeText("export const generated = true;\n")
+            val untrackedDependency = File(repoDir, "web-new/node_modules/generated.js")
+            untrackedDependency.parentFile.mkdirs()
+            untrackedDependency.writeText("export const generated = true;\n")
+            ignoredTrackedFile.writeText("class Tracked { int cache; }\n")
+            assertTrue(ignoredDeletedFile.delete())
+            File(scratch, "Untracked.java").writeText("class Untracked {}\n")
+            File(nested, "ignored.tmp").writeText("ignored\n")
+            File(nested, "保留 temporary.tmp").writeText("included by negation\n")
 
             val gitStatusBefore = runGit(repoDir, "status", "--porcelain=v1")
 
@@ -181,12 +213,26 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }
 
             val orderVf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(orderFile)!!
+            val auditLogVf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(auditLogFile)!!
+            val auditEditor = FileEditorManager.getInstance(project).openFile(auditLogVf, false).first() as TextEditor
+            WriteAction.run<RuntimeException> { auditEditor.editor.document.setText("public class AuditLog { int unsaved; }\n") }
+            val ignoredTrackedVf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(ignoredTrackedFile)!!
+            FileEditorManager.getInstance(project).openFile(ignoredTrackedVf, false)
+            val cleanVf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(cleanFile)!!
+            FileEditorManager.getInstance(project).openFile(cleanVf, false)
+            val configVf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(configFile)!!
+            val configEditor = FileEditorManager.getInstance(project).openFile(configVf, false).first() as TextEditor
+            WriteAction.run<RuntimeException> { configEditor.editor.document.setText("value=2\n") }
             val fileEditor = FileEditorManager.getInstance(project).openFile(orderVf, true).first() as TextEditor
             val editor = fileEditor.editor
 
             val coordinator = EzCrProjectService.getInstance(project)
             EzCrSettingsService.getInstance(project).clearBaseline()
+            coordinator.initializeIfNeeded()
             EzCrEditorHighlighterManager.getInstance(project).install()
+            val updates = mutableListOf<BaselineRefreshProgress?>()
+            project.messageBus.connect(testRootDisposable)
+                .subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { updates.add(it) })
 
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()
@@ -199,6 +245,17 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
             // 5. Simulate right-clicking `origin/release-v2` in IDEA Git History -> SetGitBranchAsBaselineAction!
             val setBaselineAction = ActionManager.getInstance().getAction("EzCR.Git.SetBranchAsBaseline")
+            val singleRefContext = SimpleDataContext.builder()
+                .add(CommonDataKeys.PROJECT, project)
+                .add(DataKey.create<GitReference>("Git.Selected.Ref"), remoteReleaseBranch)
+                .build()
+            val singleRefEvent = AnActionEvent.createEvent(
+                setBaselineAction, singleRefContext, null, ActionPlaces.VCS_LOG_BRANCHES_PLACE,
+                com.intellij.openapi.actionSystem.ActionUiKind.NONE, null
+            )
+            setBaselineAction.update(singleRefEvent)
+            assertTrue(singleRefEvent.presentation.isEnabledAndVisible)
+            assertTrue(singleRefEvent.presentation.text.orEmpty().contains("origin/release-v2"))
             val dataContext = SimpleDataContext.builder()
                 .add(CommonDataKeys.PROJECT, project)
                 .add(GitBranchActionsDataKeys.BRANCHES, listOf(remoteReleaseBranch))
@@ -218,11 +275,42 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }.get()
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
 
-            // 6. Verify active baseline is `origin/release-v2` and all files/lines are tracked accurately
+            // 6. Default scope matches Git, including staged additions and unsaved edits to tracked files.
             val summary = coordinator.getLatestSummary()
             assertTrue(summary.hasActiveBaseline)
             assertEquals("origin/release-v2", summary.resolvedTargetBranch)
-            assertEquals(2, summary.totalFiles)
+            val trackedChanges = setOf("OrderService.java", "Staged.java", "web/.gitignore", configFile.name)
+            assertEquals(trackedChanges, summary.files.map { it.relativePath }.toSet())
+            assertNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
+            val trackedEditorPaths = ApplicationManager.getApplication().executeOnPooledThread<Set<String>> {
+                EzCrGitService.getInstance(project).findTrackedPaths(repoVf, setOf(configFile.name, "web"))
+            }.get()
+            assertEquals(setOf(configFile.name), trackedEditorPaths)
+            ApplicationManager.getApplication().executeOnPooledThread {
+                coordinator.refreshSynchronouslyForTest(auditLogVf)
+            }.get()
+            assertNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
+            assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
+
+            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2")))
+            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", totalFiles = 4)))
+            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", processedFiles = 4, totalFiles = 4)))
+            assertNull(coordinator.refreshProgress)
+
+            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = true }
+            ApplicationManager.getApplication().executeOnPooledThread {
+                coordinator.refreshSynchronouslyForTest()
+            }.get()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(
+                trackedChanges + setOf("AuditLog.java", "nested/保留 temporary.tmp", "web-new/node_modules/generated.js"),
+                coordinator.getLatestSummary().files.map { it.relativePath }.toSet()
+            )
+            assertNull(coordinator.getSnapshotForVirtualFile(ignoredTrackedVf))
+            assertNull(coordinator.getSnapshotForVirtualFile(cleanVf))
+            assertNotNull(coordinator.getSnapshotForVirtualFile(configVf))
+            val filteredConfig = EzCrGitService.getInstance(project).getBaseFileContent(repoVf, releaseBaseSha, configFile.name)
+            assertEquals(EzCrGitService.BaseBlobResult.Text("value=1\r\n"), filteredConfig)
 
             val snap0 = coordinator.getSnapshotForVirtualFile(orderVf)!!
             assertEquals(LineDiffState.BASELINE, snap0.stateForLine(0))
@@ -263,6 +351,27 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_REVIEWED, snap2.stateForLine(2))
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, snap2.stateForLine(3))
 
+            // A single-file refresh also removes a cached snapshot after the ignore rules change.
+            val localExclude = File(repoDir, ".git/info/exclude")
+            val originalExclude = localExclude.readBytes()
+            try {
+                assertNotNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
+                localExclude.appendText("\n/AuditLog.java\n")
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    coordinator.refreshSynchronouslyForTest(auditLogVf)
+                }.get()
+                assertNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
+                assertFalse(coordinator.getLatestSummary().files.any { it.relativePath == "AuditLog.java" })
+            } finally {
+                localExclude.writeBytes(originalExclude)
+            }
+
+            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = false }
+            ApplicationManager.getApplication().executeOnPooledThread {
+                coordinator.refreshSynchronouslyForTest()
+            }.get()
+            assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
+
             // 9. Closing active baseline cleanly exits review highlighting
             coordinator.closeActiveBaseline()
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -277,6 +386,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val gitStatusAfter = runGit(repoDir, "status", "--porcelain=v1")
             assertEquals(gitStatusBefore, gitStatusAfter)
         } finally {
+            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = false }
             EzCrSettingsService.getInstance(project).clearBaseline()
             FileEditorManager.getInstance(project).allEditors.forEach { ed ->
                 ed.file?.let { FileEditorManager.getInstance(project).closeFile(it) }

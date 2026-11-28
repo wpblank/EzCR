@@ -4,13 +4,16 @@ import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.vcs.log.VcsLogDataKeys
+import git4idea.GitBranch
+import git4idea.GitReference
 import git4idea.GitRemoteBranch
-import git4idea.actions.branch.GitBranchActionsDataKeys
+import git4idea.GitTag
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrSettingsService
@@ -53,14 +56,20 @@ class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
     }
 
     private fun extractBranchOrTagFromEvent(e: AnActionEvent): SelectedRef? {
-        val gitBranches = e.getData(GitBranchActionsDataKeys.BRANCHES)
+        when (val ref = e.getData(SELECTED_REF)) {
+            is GitRemoteBranch -> return SelectedRef(ref.nameForLocalOperations, isTag = false)
+            is GitBranch -> return SelectedRef(ref.name, isTag = false)
+            is GitTag -> return SelectedRef(ref.name, isTag = true)
+        }
+
+        val gitBranches = e.getData(LEGACY_BRANCHES)
         if (!gitBranches.isNullOrEmpty()) {
             val single = gitBranches.singleOrNull() ?: return null
             val refName = if (single is GitRemoteBranch) single.nameForLocalOperations else single.name
             return SelectedRef(refName, isTag = false)
         }
 
-        val gitTags = e.getData(GitBranchActionsDataKeys.TAGS)
+        val gitTags = e.getData(LEGACY_TAGS)
         if (!gitTags.isNullOrEmpty()) {
             val tag = gitTags.singleOrNull() ?: return null
             return SelectedRef(tag.name, isTag = true)
@@ -77,6 +86,11 @@ class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
     }
 
     companion object {
+        // IDEA 2026.3 supplies one ref. Earlier Git menus supply separate branch and tag lists.
+        private val SELECTED_REF = DataKey.create<GitReference>("Git.Selected.Ref")
+        private val LEGACY_BRANCHES = DataKey.create<List<GitBranch>>("Git.Branches")
+        private val LEGACY_TAGS = DataKey.create<List<GitTag>>("Git.Tags")
+
         fun applyOrResetBaseline(project: Project, ref: String, displayLabel: String) {
             val settings = EzCrSettingsService.getInstance(project)
             val service = EzCrProjectService.getInstance(project)

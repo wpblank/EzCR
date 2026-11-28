@@ -1,6 +1,7 @@
 package pub.izumi.ezcr.state
 
 import com.intellij.util.messages.Topic
+import pub.izumi.ezcr.model.BaselineRefreshProgress
 
 /**
  * Project-level MessageBus listener notified whenever EzCR settings, Git baseline,
@@ -17,5 +18,14 @@ interface EzCrChangeListener {
             "EzCR Review & Settings Change Topic",
             EzCrChangeListener::class.java
         )
+    }
+}
+
+fun interface EzCrRefreshListener {
+    fun onRefreshProgressChanged(progress: BaselineRefreshProgress?)
+
+    companion object {
+        @Topic.ProjectLevel
+        val TOPIC = Topic.create("EzCR Baseline Refresh", EzCrRefreshListener::class.java)
     }
 }
