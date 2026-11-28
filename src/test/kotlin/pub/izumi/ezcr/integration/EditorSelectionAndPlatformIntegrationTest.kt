@@ -24,7 +24,7 @@ import git4idea.actions.branch.GitBranchActionsDataKeys
 import git4idea.repo.GitRepositoryManager
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.model.BaselineRefreshProgress
-import pub.izumi.ezcr.model.ComparisonMode
+import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrRefreshListener
@@ -33,8 +33,13 @@ import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
 import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
+import pub.izumi.ezcr.ui.toolwindow.EzCrToolWindowPanel
+import pub.izumi.ezcr.ui.toolwindow.EzCrTreeNodeData
+import com.intellij.openapi.util.Disposer
 import java.io.File
 import java.nio.file.Files
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.TreePath
 
 class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
@@ -66,7 +71,6 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         // Fresh project must NOT assume master; no baseline is active until user selects one in Git History
         assertFalse(settings.hasActiveBaseline)
         assertEquals("", settings.currentState.targetBranch)
-        assertEquals(ComparisonMode.MERGE_BASE, settings.currentState.comparisonMode)
 
         assertNotNull(EzCrReviewStateService.getInstance(project))
         assertNotNull(EzCrProjectService.getInstance(project))
@@ -279,6 +283,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val summary = coordinator.getLatestSummary()
             assertTrue(summary.hasActiveBaseline)
             assertEquals("origin/release-v2", summary.resolvedTargetBranch)
+            assertEquals(releaseBaseSha.take(7), summary.baseCommitShort)
             val trackedChanges = setOf("OrderService.java", "Staged.java", "web/.gitignore", configFile.name)
             assertEquals(trackedChanges, summary.files.map { it.relativePath }.toSet())
             assertNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
@@ -296,6 +301,66 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", totalFiles = 4)))
             assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", processedFiles = 4, totalFiles = 4)))
             assertNull(coordinator.refreshProgress)
+
+            // 6b. Verify Tool Window List <-> Tree switching, persistence, selection transfer, and folder selection
+            val toolWindowPanel = EzCrToolWindowPanel(project)
+            try {
+                assertEquals(FileListViewMode.LIST, toolWindowPanel.currentViewMode)
+                assertEquals(4, toolWindowPanel.fileList.model.size)
+
+                // Select `web/.gitignore` in List mode and switch to Tree mode
+                val webIndex = (0 until toolWindowPanel.fileList.model.size).first {
+                    toolWindowPanel.fileList.model.getElementAt(it).relativePath == "web/.gitignore"
+                }
+                toolWindowPanel.fileList.selectedIndex = webIndex
+
+                toolWindowPanel.switchViewMode(FileListViewMode.TREE)
+                assertEquals(FileListViewMode.TREE, toolWindowPanel.currentViewMode)
+                assertEquals(FileListViewMode.TREE, EzCrSettingsService.getInstance(project).currentState.fileListViewMode)
+                assertTrue("Switching view mode must not trigger a Git re-diff", coordinator.isComparisonCurrent())
+
+                // Tree root should place `web` directory first, followed by 3 root-level files
+                val treeRoot = toolWindowPanel.fileTree.model.root as DefaultMutableTreeNode
+                assertEquals(4, treeRoot.childCount)
+                val webDirNode = treeRoot.getChildAt(0) as DefaultMutableTreeNode
+                val webDirData = webDirNode.userObject as EzCrTreeNodeData.DirectoryNode
+                assertEquals("web", webDirData.displayName)
+                assertEquals(1, webDirData.totalFiles)
+                assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
+
+                // Tree cell renderer renders both DirectoryNode and FileNode cleanly
+                val renderer = toolWindowPanel.fileTree.cellRenderer
+                renderer.getTreeCellRendererComponent(toolWindowPanel.fileTree, webDirNode, false, true, false, 0, false)
+                renderer.getTreeCellRendererComponent(
+                    toolWindowPanel.fileTree,
+                    webDirNode.getChildAt(0),
+                    true,
+                    false,
+                    true,
+                    1,
+                    true
+                )
+
+                // Collapse & expand all directories
+                val webDirPath = TreePath(webDirNode.path)
+                assertTrue(toolWindowPanel.fileTree.isExpanded(webDirPath))
+                toolWindowPanel.collapseAllTreeDirectories()
+                assertFalse(toolWindowPanel.fileTree.isExpanded(webDirPath))
+                toolWindowPanel.expandAllTreeDirectories()
+                assertTrue(toolWindowPanel.fileTree.isExpanded(webDirPath))
+
+                // Selecting a directory resolves all descendant snapshots and transfers selection back to List mode
+                toolWindowPanel.fileTree.selectionPath = webDirPath
+                assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
+
+                toolWindowPanel.switchViewMode(FileListViewMode.LIST)
+                assertEquals(FileListViewMode.LIST, toolWindowPanel.currentViewMode)
+                assertEquals(FileListViewMode.LIST, EzCrSettingsService.getInstance(project).currentState.fileListViewMode)
+                assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
+            } finally {
+                EzCrSettingsService.getInstance(project).setFileListViewMode(FileListViewMode.LIST)
+                Disposer.dispose(toolWindowPanel)
+            }
 
             EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = true }
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -372,7 +437,21 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }.get()
             assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
 
-            // 9. Closing active baseline cleanly exits review highlighting
+            // Advance the selected branch without changing the feature branch or its working tree.
+            val featureTree = runGit(repoDir, "rev-parse", "HEAD^{tree}").trim()
+            val releaseTipSha = runGit(repoDir, "commit-tree", featureTree, "-p", releaseBaseSha, "-m", "Advance release-v2").trim()
+            runGit(repoDir, "update-ref", "refs/remotes/origin/release-v2", releaseTipSha)
+            ApplicationManager.getApplication().executeOnPooledThread {
+                coordinator.refreshSynchronouslyForTest()
+            }.get()
+            assertEquals(releaseTipSha.take(7), coordinator.getLatestSummary().baseCommitShort)
+            assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
+            val updatedOrder = coordinator.getSnapshotForVirtualFile(orderVf)!!
+            assertEquals(LineDiffState.BASELINE, updatedOrder.stateForLine(2))
+            assertEquals(LineDiffState.CHANGED_UNREVIEWED, updatedOrder.stateForLine(3))
+            assertEquals(LineDiffState.CHANGED_UNREVIEWED, updatedOrder.stateForLine(4))
+
+            // Closing the baseline exits review highlighting.
             coordinator.closeActiveBaseline()
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()

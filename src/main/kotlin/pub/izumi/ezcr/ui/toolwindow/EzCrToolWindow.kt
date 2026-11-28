@@ -3,12 +3,15 @@ package pub.izumi.ezcr.ui.toolwindow
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -19,19 +22,24 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.ColoredListCellRenderer
+import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.JBColor
+import com.intellij.ui.ListSpeedSearch
 import com.intellij.ui.PopupHandler
+import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
+import com.intellij.ui.TreeSpeedSearch
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.model.FileChangeType
+import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
@@ -40,6 +48,7 @@ import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Component
 import java.awt.FlowLayout
 import java.awt.Font
@@ -50,12 +59,20 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.Box
 import javax.swing.DefaultListModel
+import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JProgressBar
+import javax.swing.JTree
 import javax.swing.ListSelectionModel
+import javax.swing.event.TreeExpansionEvent
+import javax.swing.event.TreeExpansionListener
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
+import javax.swing.tree.TreeSelectionModel
 
 class EzCrToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
@@ -70,21 +87,37 @@ class EzCrToolWindowFactory : ToolWindowFactory, DumbAware {
 class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(true, true), Disposable {
 
     private val listModel = DefaultListModel<FileReviewSnapshot>()
-    private val fileList = JBList(listModel).apply {
+    internal val fileList = JBList(listModel).apply {
         selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         cellRenderer = FileSnapshotCellRenderer()
     }
 
+    private val treeModel = DefaultTreeModel(DefaultMutableTreeNode(EzCrTreeNodeData.RootNode))
+    internal val fileTree = Tree(treeModel).apply {
+        isRootVisible = false
+        showsRootHandles = true
+        selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
+        cellRenderer = FileTreeCellRenderer()
+    }
+
+    private val viewCardLayout = CardLayout()
+    private val viewContainer = JPanel(viewCardLayout).apply {
+        add(JBScrollPane(fileList), FileListViewMode.LIST.name)
+        add(JBScrollPane(fileTree), FileListViewMode.TREE.name)
+    }
+
+    internal var currentViewMode: FileListViewMode =
+        EzCrSettingsService.getInstance(project).currentState.fileListViewMode
+        private set
+
     private var filterUnreviewedOnly = false
+    private val collapsedDirKeys = LinkedHashSet<String>()
+    private var isUpdatingTree = false
+    private var lastBaselineBranch = ""
 
     private val branchButton = JButton().apply {
         isFocusable = false
         addActionListener { showBranchChooserPopup(this) }
-    }
-
-    private val modeButton = JButton().apply {
-        isFocusable = false
-        addActionListener { toggleComparisonMode() }
     }
 
     private val progressBar = JProgressBar(0, 100).apply {
@@ -100,6 +133,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         add(refreshBar, BorderLayout.CENTER)
     }
 
+    private val actionToolbar: ActionToolbar
+
     init {
         val topContainer = JPanel(BorderLayout(0, JBUI.scale(4))).apply {
             border = JBUI.Borders.empty(4, 8, 6, 8)
@@ -110,12 +145,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             isOpaque = false
             add(JBLabel(EzCrBundle.msg("tw.targetLabel")))
             add(branchButton)
-            add(modeButton)
         }
         controlsRow.add(leftControls, BorderLayout.WEST)
 
         val actionGroup = buildToolbarActions()
-        val actionToolbar = ActionManager.getInstance()
+        actionToolbar = ActionManager.getInstance()
             .createActionToolbar("EzCR.ToolWindowToolbar", actionGroup, true).apply {
                 targetComponent = this@EzCrToolWindowPanel
             }
@@ -132,13 +166,25 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             add(refreshRow)
         }, BorderLayout.SOUTH)
 
+        viewCardLayout.show(viewContainer, currentViewMode.name)
+
         val mainPanel = JPanel(BorderLayout()).apply {
             add(topContainer, BorderLayout.NORTH)
-            add(JBScrollPane(fileList), BorderLayout.CENTER)
+            add(viewContainer, BorderLayout.CENTER)
         }
         setContent(mainPanel)
 
+        ListSpeedSearch.installOn(fileList) { it.relativePath }
+        TreeSpeedSearch.installOn(fileTree, true) { path ->
+            when (val data = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+                is EzCrTreeNodeData.DirectoryNode -> data.displayName
+                is EzCrTreeNodeData.FileNode -> data.fileName
+                else -> ""
+            }
+        }
+
         installListInteractions()
+        installTreeInteractions()
 
         val connection = project.messageBus.connect(this)
         connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
@@ -210,17 +256,85 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         group.addSeparator()
 
+        group.add(object : ToggleAction(
+            { EzCrBundle.msg("tw.viewMode.list") },
+            AllIcons.Actions.ListFiles
+        ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                super.update(e)
+                e.presentation.description = EzCrBundle.msg("tw.viewMode.list.desc")
+            }
+
+            override fun isSelected(e: AnActionEvent): Boolean = currentViewMode == FileListViewMode.LIST
+            override fun setSelected(e: AnActionEvent, state: Boolean) {
+                if (state) {
+                    switchViewMode(FileListViewMode.LIST)
+                }
+            }
+        })
+
+        group.add(object : ToggleAction(
+            { EzCrBundle.msg("tw.viewMode.tree") },
+            AllIcons.Actions.ShowAsTree
+        ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                super.update(e)
+                e.presentation.description = EzCrBundle.msg("tw.viewMode.tree.desc")
+            }
+
+            override fun isSelected(e: AnActionEvent): Boolean = currentViewMode == FileListViewMode.TREE
+            override fun setSelected(e: AnActionEvent, state: Boolean) {
+                if (state) {
+                    switchViewMode(FileListViewMode.TREE)
+                }
+            }
+        })
+
+        group.add(object : AnAction(
+            { EzCrBundle.msg("tw.tree.expandAll") },
+            AllIcons.Actions.Expandall
+        ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                e.presentation.isVisible = currentViewMode == FileListViewMode.TREE
+                e.presentation.isEnabled = hasTreeDirectories()
+            }
+
+            override fun actionPerformed(e: AnActionEvent) {
+                expandAllTreeDirectories()
+            }
+        })
+
+        group.add(object : AnAction(
+            { EzCrBundle.msg("tw.tree.collapseAll") },
+            AllIcons.Actions.Collapseall
+        ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                e.presentation.isVisible = currentViewMode == FileListViewMode.TREE
+                e.presentation.isEnabled = hasTreeDirectories()
+            }
+
+            override fun actionPerformed(e: AnActionEvent) {
+                collapseAllTreeDirectories()
+            }
+        })
+
+        group.addSeparator()
+
         group.add(object : AnAction(
             { EzCrBundle.msg("tw.markSelectedFiles") },
             AllIcons.Actions.Checked
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = fileList.selectedValuesList.any { !it.isFullyReviewed }
+                e.presentation.isEnabled = getSelectedSnapshots().any { !it.isFullyReviewed }
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                val selected = fileList.selectedValuesList
+                val selected = getSelectedSnapshots()
                 if (selected.isNotEmpty()) {
                     EzCrProjectService.getInstance(project).setSnapshotsReviewed(selected, reviewed = true)
                 }
@@ -233,11 +347,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = fileList.selectedValuesList.any { it.reviewedUnits > 0 }
+                e.presentation.isEnabled = getSelectedSnapshots().any { it.reviewedUnits > 0 }
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                val selected = fileList.selectedValuesList
+                val selected = getSelectedSnapshots()
                 if (selected.isNotEmpty()) {
                     EzCrProjectService.getInstance(project).setSnapshotsReviewed(selected, reviewed = false)
                 }
@@ -297,6 +411,79 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         return group
     }
 
+    internal fun switchViewMode(mode: FileListViewMode) {
+        if (currentViewMode == mode) return
+        val selectedFileKeys = getSelectedSnapshots()
+            .map { EzCrFileTreeBuilder.snapshotKey(it) }
+            .toSet()
+
+        currentViewMode = mode
+        EzCrSettingsService.getInstance(project).setFileListViewMode(mode)
+        viewCardLayout.show(viewContainer, mode.name)
+        rebuildView(
+            overrideSelectedFileKeys = selectedFileKeys,
+            revealSelectedFilesInTree = mode == FileListViewMode.TREE
+        )
+    }
+
+    internal fun getSelectedSnapshots(): List<FileReviewSnapshot> {
+        return when (currentViewMode) {
+            FileListViewMode.LIST -> fileList.selectedValuesList
+            FileListViewMode.TREE -> getSelectedTreeSnapshots()
+        }
+    }
+
+    private fun getSelectedTreeSnapshots(): List<FileReviewSnapshot> {
+        val selectedNodes = fileTree.selectionPaths
+            ?.mapNotNull { it.lastPathComponent as? DefaultMutableTreeNode }
+            ?: return emptyList()
+        return EzCrFileTreeBuilder.collectSnapshots(selectedNodes)
+    }
+
+    private fun hasTreeDirectories(): Boolean {
+        val root = treeModel.root as? DefaultMutableTreeNode ?: return false
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i) as? DefaultMutableTreeNode ?: continue
+            if (child.userObject is EzCrTreeNodeData.DirectoryNode) return true
+        }
+        return false
+    }
+
+    internal fun expandAllTreeDirectories() {
+        val root = treeModel.root as? DefaultMutableTreeNode ?: return
+        collapsedDirKeys.clear()
+        isUpdatingTree = true
+        try {
+            applyTreeExpansionState(root)
+        } finally {
+            isUpdatingTree = false
+        }
+    }
+
+    internal fun collapseAllTreeDirectories() {
+        val root = treeModel.root as? DefaultMutableTreeNode ?: return
+        collapsedDirKeys.addAll(EzCrFileTreeBuilder.collectAllDirectoryKeys(root))
+        isUpdatingTree = true
+        try {
+            val dirPaths = ArrayList<TreePath>()
+            fun collectPostOrder(node: DefaultMutableTreeNode) {
+                for (i in 0 until node.childCount) {
+                    val child = node.getChildAt(i) as? DefaultMutableTreeNode ?: continue
+                    if (child.userObject is EzCrTreeNodeData.DirectoryNode) {
+                        collectPostOrder(child)
+                        dirPaths.add(TreePath(child.path))
+                    }
+                }
+            }
+            collectPostOrder(root)
+            for (path in dirPaths) {
+                fileTree.collapsePath(path)
+            }
+        } finally {
+            isUpdatingTree = false
+        }
+    }
+
     private fun installListInteractions() {
         fileList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
@@ -325,37 +512,141 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 val selected = fileList.selectedValuesList
                 if (selected.isEmpty()) return
 
-                val popupGroup = DefaultActionGroup().apply {
-                    if (selected.size == 1) {
-                        add(object : AnAction(EzCrBundle.msg("tw.jumpFirstUnreviewed")) {
-                            override fun actionPerformed(e: AnActionEvent) {
-                                EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(selected.first())
-                            }
-                        })
-                        add(object : AnAction(EzCrBundle.msg("tw.openDiff")) {
-                            override fun actionPerformed(e: AnActionEvent) {
-                                EzCrProjectService.getInstance(project).openDiffWithBase(selected.first())
-                            }
-                        })
-                        addSeparator()
-                    }
-                    add(object : AnAction(EzCrBundle.msg("tw.markSelectedFiles")) {
-                        override fun actionPerformed(e: AnActionEvent) {
-                            EzCrProjectService.getInstance(project).setSnapshotsReviewed(selected, reviewed = true)
-                        }
-                    })
-                    add(object : AnAction(EzCrBundle.msg("tw.releaseSelectedFiles")) {
-                        override fun actionPerformed(e: AnActionEvent) {
-                            EzCrProjectService.getInstance(project).setSnapshotsReviewed(selected, reviewed = false)
-                        }
-                    })
-                }
-
-                val popupMenu = ActionManager.getInstance()
-                    .createActionPopupMenu("EzCR.FileListPopup", popupGroup)
-                popupMenu.component.show(comp, x, y)
+                val singleSnapshot = selected.singleOrNull()
+                showSnapshotPopupMenu(comp, x, y, singleSnapshot, selected)
             }
         })
+    }
+
+    private fun installTreeInteractions() {
+        fileTree.addTreeExpansionListener(object : TreeExpansionListener {
+            override fun treeExpanded(event: TreeExpansionEvent) {
+                if (isUpdatingTree) return
+                val dir = (event.path.lastPathComponent as? DefaultMutableTreeNode)
+                    ?.userObject as? EzCrTreeNodeData.DirectoryNode ?: return
+                collapsedDirKeys.remove(dir.key)
+            }
+
+            override fun treeCollapsed(event: TreeExpansionEvent) {
+                if (isUpdatingTree) return
+                val dir = (event.path.lastPathComponent as? DefaultMutableTreeNode)
+                    ?.userObject as? EzCrTreeNodeData.DirectoryNode ?: return
+                collapsedDirKeys.add(dir.key)
+            }
+        })
+
+        fileTree.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2 && e.button == MouseEvent.BUTTON1) {
+                    val path = getTreePathAt(e.x, e.y) ?: return
+                    val node = path.lastPathComponent as? DefaultMutableTreeNode ?: return
+                    val fileNode = node.userObject as? EzCrTreeNodeData.FileNode ?: return
+                    EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(fileNode.snapshot)
+                }
+            }
+        })
+
+        fileTree.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ENTER) {
+                    val paths = fileTree.selectionPaths
+                    if (paths == null || paths.size != 1) return
+                    val path = paths.first()
+                    val node = path.lastPathComponent as? DefaultMutableTreeNode ?: return
+                    when (val data = node.userObject) {
+                        is EzCrTreeNodeData.FileNode -> {
+                            EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(data.snapshot)
+                        }
+                        is EzCrTreeNodeData.DirectoryNode -> {
+                            if (fileTree.isExpanded(path)) {
+                                fileTree.collapsePath(path)
+                            } else {
+                                fileTree.expandPath(path)
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+        })
+
+        fileTree.addMouseListener(object : PopupHandler() {
+            override fun invokePopup(comp: Component, x: Int, y: Int) {
+                val clickedPath = getTreePathAt(x, y)
+                if (clickedPath != null && !fileTree.isPathSelected(clickedPath)) {
+                    fileTree.selectionPath = clickedPath
+                }
+                val selectedSnapshots = getSelectedTreeSnapshots()
+                if (selectedSnapshots.isEmpty()) return
+
+                val singleFileSnapshot = fileTree.selectionPaths
+                    ?.takeIf { it.size == 1 }
+                    ?.firstOrNull()
+                    ?.lastPathComponent
+                    ?.let { it as? DefaultMutableTreeNode }
+                    ?.userObject
+                    ?.let { it as? EzCrTreeNodeData.FileNode }
+                    ?.snapshot
+
+                showSnapshotPopupMenu(comp, x, y, singleFileSnapshot, selectedSnapshots)
+            }
+        })
+    }
+
+    private fun getTreePathAt(x: Int, y: Int): TreePath? {
+        val row = fileTree.getClosestRowForLocation(x, y)
+        if (row < 0) return null
+        val bounds = fileTree.getRowBounds(row) ?: return null
+        if (y < bounds.y || y >= bounds.y + bounds.height) return null
+        return fileTree.getPathForRow(row)
+    }
+
+    private fun showSnapshotPopupMenu(
+        comp: Component,
+        x: Int,
+        y: Int,
+        singleFileSnapshot: FileReviewSnapshot?,
+        selectedSnapshots: List<FileReviewSnapshot>
+    ) {
+        val popupGroup = DefaultActionGroup().apply {
+            if (singleFileSnapshot != null) {
+                add(object : AnAction(EzCrBundle.msg("tw.jumpFirstUnreviewed")) {
+                    override fun actionPerformed(e: AnActionEvent) {
+                        EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(singleFileSnapshot)
+                    }
+                })
+                add(object : AnAction(EzCrBundle.msg("tw.openDiff")) {
+                    override fun actionPerformed(e: AnActionEvent) {
+                        EzCrProjectService.getInstance(project).openDiffWithBase(singleFileSnapshot)
+                    }
+                })
+                addSeparator()
+            }
+            add(object : AnAction(EzCrBundle.msg("tw.markSelectedFiles")) {
+                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+                override fun update(e: AnActionEvent) {
+                    e.presentation.isEnabled = selectedSnapshots.any { !it.isFullyReviewed }
+                }
+
+                override fun actionPerformed(e: AnActionEvent) {
+                    EzCrProjectService.getInstance(project).setSnapshotsReviewed(selectedSnapshots, reviewed = true)
+                }
+            })
+            add(object : AnAction(EzCrBundle.msg("tw.releaseSelectedFiles")) {
+                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+                override fun update(e: AnActionEvent) {
+                    e.presentation.isEnabled = selectedSnapshots.any { it.reviewedUnits > 0 }
+                }
+
+                override fun actionPerformed(e: AnActionEvent) {
+                    EzCrProjectService.getInstance(project).setSnapshotsReviewed(selectedSnapshots, reviewed = false)
+                }
+            })
+        }
+
+        val popupMenu = ActionManager.getInstance()
+            .createActionPopupMenu("EzCR.FileListPopup", popupGroup)
+        popupMenu.component.show(comp, x, y)
     }
 
     private fun showBranchChooserPopup(anchor: JComponent) {
@@ -397,31 +688,41 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         popup.show(RelativePoint.getSouthWestOf(anchor))
     }
 
-    private fun toggleComparisonMode() {
-        EzCrSettingsService.getInstance(project).updateSettings { s ->
-            s.comparisonMode = if (s.comparisonMode == ComparisonMode.MERGE_BASE) {
-                ComparisonMode.DIRECT_TIP
-            } else {
-                ComparisonMode.MERGE_BASE
-            }
+    private fun clearViews(emptyText: String) {
+        fileList.emptyText.text = emptyText
+        fileTree.emptyText.text = emptyText
+        listModel.clear()
+        isUpdatingTree = true
+        try {
+            treeModel.setRoot(DefaultMutableTreeNode(EzCrTreeNodeData.RootNode))
+        } finally {
+            isUpdatingTree = false
         }
     }
 
-    private fun rebuildView() {
+    internal fun rebuildView(
+        overrideSelectedFileKeys: Set<String>? = null,
+        revealSelectedFilesInTree: Boolean = false
+    ) {
+        try {
+            rebuildViewContent(overrideSelectedFileKeys, revealSelectedFilesInTree)
+        } finally {
+            actionToolbar.updateActionsAsync()
+        }
+    }
+
+    private fun rebuildViewContent(
+        overrideSelectedFileKeys: Set<String>?,
+        revealSelectedFilesInTree: Boolean
+    ) {
         val service = EzCrProjectService.getInstance(project)
         val summary = service.getLatestSummary()
         val settings = EzCrSettingsService.getInstance(project).currentState
         renderRefreshProgress()
 
-        modeButton.text = if (settings.comparisonMode == ComparisonMode.MERGE_BASE) {
-            EzCrBundle.msg("mode.mergeBase.short")
-        } else {
-            EzCrBundle.msg("mode.directTip.short")
-        }
-        modeButton.toolTipText = if (settings.comparisonMode == ComparisonMode.MERGE_BASE) {
-            EzCrBundle.msg("mode.mergeBase")
-        } else {
-            EzCrBundle.msg("mode.directTip")
+        if (settings.targetBranch != lastBaselineBranch) {
+            collapsedDirKeys.clear()
+            lastBaselineBranch = settings.targetBranch
         }
 
         if (settings.targetBranch.isNotBlank() && !service.isComparisonCurrent()) {
@@ -429,8 +730,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             branchButton.isEnabled = true
             summaryLabel.text = ""
             progressBar.isVisible = false
-            fileList.emptyText.text = ""
-            listModel.clear()
+            clearViews("")
             return
         }
 
@@ -440,7 +740,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             summaryLabel.text = EzCrBundle.msg("tw.summary.noRepo")
             summaryLabel.foreground = JBColor.GRAY
             progressBar.isVisible = false
-            listModel.clear()
+            clearViews("")
             return
         }
 
@@ -451,8 +751,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             summaryLabel.text = EzCrBundle.msg("tw.summary.noBaseline")
             summaryLabel.foreground = JBColor.GRAY
             progressBar.isVisible = false
-            fileList.emptyText.text = EzCrBundle.msg("tw.empty.noBaseline")
-            listModel.clear()
+            clearViews(EzCrBundle.msg("tw.empty.noBaseline"))
             return
         }
 
@@ -463,7 +762,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             summaryLabel.text = EzCrBundle.msg("tw.summary.invalidBaseline", summary.resolvedTargetBranch)
             summaryLabel.foreground = EzCrColors.BADGE_DELETED_FG
             progressBar.isVisible = false
-            listModel.clear()
+            clearViews("")
             return
         }
 
@@ -471,8 +770,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             summaryLabel.text = EzCrBundle.msg("tw.summary.clean", summary.resolvedTargetBranch)
             summaryLabel.foreground = JBColor.foreground()
             progressBar.isVisible = false
-            fileList.emptyText.text = EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch)
-            listModel.clear()
+            clearViews(EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch))
             return
         }
 
@@ -499,33 +797,111 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             summaryLabel.foreground = JBColor.foreground()
         }
 
-        val previouslySelectedPaths = fileList.selectedValuesList
-            .map { "${it.repoRootPath}::${it.relativePath}" }
-            .toSet()
-
         val visibleFiles = if (filterUnreviewedOnly) {
             summary.files.filter { !it.isFullyReviewed }
         } else {
             summary.files
         }
 
-        fileList.emptyText.text = if (filterUnreviewedOnly && summary.totalFiles > 0) {
+        val emptyText = if (filterUnreviewedOnly && summary.totalFiles > 0) {
             EzCrBundle.msg("tw.empty.allReviewedFiltered")
         } else {
             EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch)
         }
+        fileList.emptyText.text = emptyText
+        fileTree.emptyText.text = emptyText
 
+        when (currentViewMode) {
+            FileListViewMode.LIST -> {
+                val selectedFileKeys = overrideSelectedFileKeys
+                    ?: fileList.selectedValuesList.map { EzCrFileTreeBuilder.snapshotKey(it) }.toSet()
+                rebuildListModel(visibleFiles, selectedFileKeys)
+            }
+            FileListViewMode.TREE -> {
+                val selectedFileKeys: Set<String>
+                val selectedDirKeys: Set<String>
+                if (overrideSelectedFileKeys != null) {
+                    selectedFileKeys = overrideSelectedFileKeys
+                    selectedDirKeys = emptySet()
+                } else {
+                    val fileKeys = LinkedHashSet<String>()
+                    val dirKeys = LinkedHashSet<String>()
+                    fileTree.selectionPaths?.forEach { path ->
+                        when (val data = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+                            is EzCrTreeNodeData.FileNode -> fileKeys.add(data.key)
+                            is EzCrTreeNodeData.DirectoryNode -> dirKeys.add(data.key)
+                            else -> {}
+                        }
+                    }
+                    selectedFileKeys = fileKeys
+                    selectedDirKeys = dirKeys
+                }
+                rebuildTreeModel(visibleFiles, selectedFileKeys, selectedDirKeys, revealSelectedFilesInTree)
+            }
+        }
+    }
+
+    private fun rebuildListModel(
+        visibleFiles: List<FileReviewSnapshot>,
+        selectedFileKeys: Set<String>
+    ) {
         listModel.clear()
         val indicesToSelect = ArrayList<Int>()
         listModel.addAll(visibleFiles)
         visibleFiles.forEachIndexed { idx, snap ->
-            if (previouslySelectedPaths.contains("${snap.repoRootPath}::${snap.relativePath}")) {
+            if (EzCrFileTreeBuilder.snapshotKey(snap) in selectedFileKeys) {
                 indicesToSelect.add(idx)
             }
         }
         if (indicesToSelect.isNotEmpty()) {
             fileList.selectedIndices = indicesToSelect.toIntArray()
         }
+    }
+
+    private fun rebuildTreeModel(
+        visibleFiles: List<FileReviewSnapshot>,
+        selectedFileKeys: Set<String>,
+        selectedDirKeys: Set<String>,
+        revealSelectedFiles: Boolean
+    ) {
+        val newRoot = EzCrFileTreeBuilder.buildRoot(visibleFiles)
+        if (revealSelectedFiles && selectedFileKeys.isNotEmpty()) {
+            val paths = EzCrFileTreeBuilder.findPathsByKeys(newRoot, selectedFileKeys)
+            for (path in paths) {
+                for (component in path.path) {
+                    val dir = (component as? DefaultMutableTreeNode)?.userObject as? EzCrTreeNodeData.DirectoryNode
+                    if (dir != null) {
+                        collapsedDirKeys.remove(dir.key)
+                    }
+                }
+            }
+        }
+
+        isUpdatingTree = true
+        try {
+            treeModel.setRoot(newRoot)
+            applyTreeExpansionState(newRoot)
+            val pathsToSelect = EzCrFileTreeBuilder.findPathsByKeys(newRoot, selectedFileKeys, selectedDirKeys)
+            if (pathsToSelect.isNotEmpty()) {
+                fileTree.selectionPaths = pathsToSelect.toTypedArray()
+            }
+        } finally {
+            isUpdatingTree = false
+        }
+    }
+
+    private fun applyTreeExpansionState(root: DefaultMutableTreeNode) {
+        fun expandVisibleDirs(node: DefaultMutableTreeNode) {
+            for (i in 0 until node.childCount) {
+                val child = node.getChildAt(i) as? DefaultMutableTreeNode ?: continue
+                val dir = child.userObject as? EzCrTreeNodeData.DirectoryNode ?: continue
+                if (dir.key !in collapsedDirKeys) {
+                    fileTree.expandPath(TreePath(child.path))
+                    expandVisibleDirs(child)
+                }
+            }
+        }
+        expandVisibleDirs(root)
     }
 
     private fun renderRefreshProgress() {
@@ -556,70 +932,130 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ) {
             if (value == null) return
             ipad = JBUI.insets(3, 8)
+            appendFileSnapshotPresentation(value, selected, showParentDir = true)
+        }
+    }
 
-            val (symbol, symbolColor) = when {
-                value.isFullyReviewed -> "✓ " to EzCrColors.BADGE_REVIEWED_FG
-                value.reviewedUnits > 0 -> "◐ " to EzCrColors.BADGE_UNREVIEWED_FG
-                else -> "● " to EzCrColors.BADGE_UNREVIEWED_FG
+    private class FileTreeCellRenderer : ColoredTreeCellRenderer() {
+        override fun customizeCellRenderer(
+            tree: JTree,
+            value: Any?,
+            selected: Boolean,
+            expanded: Boolean,
+            leaf: Boolean,
+            row: Int,
+            hasFocus: Boolean
+        ) {
+            val node = value as? DefaultMutableTreeNode ?: return
+            ipad = JBUI.insets(2, 4)
+
+            when (val data = node.userObject) {
+                is EzCrTreeNodeData.DirectoryNode -> {
+                    icon = if (data.isRepoRoot) AllIcons.Vcs.Folders else AllIcons.Nodes.Folder
+                    append(data.displayName, SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                    append(
+                        "  ${EzCrBundle.msg("tw.tree.fileCount", data.totalFiles)}",
+                        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
+                    )
+                    if (data.isFullyReviewed) {
+                        append(
+                            "  [${EzCrBundle.msg("tw.file.reviewedBadge", data.reviewedUnits, data.totalUnits)}]",
+                            SimpleTextAttributes(
+                                SimpleTextAttributes.STYLE_PLAIN,
+                                if (selected) null else EzCrColors.BADGE_REVIEWED_FG
+                            )
+                        )
+                    } else {
+                        append(
+                            "  [${EzCrBundle.msg("tw.file.pendingBadge", data.reviewedUnits, data.totalUnits)}]",
+                            SimpleTextAttributes(
+                                SimpleTextAttributes.STYLE_BOLD,
+                                if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
+                            )
+                        )
+                    }
+                }
+                is EzCrTreeNodeData.FileNode -> {
+                    icon = fileIconFor(data.fileName)
+                    appendFileSnapshotPresentation(data.snapshot, selected, showParentDir = false)
+                }
+                else -> {}
             }
+        }
+
+        private fun fileIconFor(fileName: String): Icon? {
+            if (ApplicationManager.getApplication() == null) return null
+            return FileTypeManager.getInstance().getFileTypeByFileName(fileName).icon
+        }
+    }
+}
+
+private fun SimpleColoredComponent.appendFileSnapshotPresentation(
+    value: FileReviewSnapshot,
+    selected: Boolean,
+    showParentDir: Boolean
+) {
+    val (symbol, symbolColor) = when {
+        value.isFullyReviewed -> "✓ " to EzCrColors.BADGE_REVIEWED_FG
+        value.reviewedUnits > 0 -> "◐ " to EzCrColors.BADGE_UNREVIEWED_FG
+        else -> "● " to EzCrColors.BADGE_UNREVIEWED_FG
+    }
+    append(
+        symbol,
+        SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, if (selected) null else symbolColor)
+    )
+
+    val slashIdx = value.relativePath.lastIndexOf('/')
+    val fileName = if (slashIdx >= 0) value.relativePath.substring(slashIdx + 1) else value.relativePath
+    val parentDir = if (slashIdx > 0) value.relativePath.substring(0, slashIdx) else ""
+
+    val nameStyle = when {
+        value.changeType == FileChangeType.DELETED -> SimpleTextAttributes.STYLE_STRIKEOUT
+        !value.isFullyReviewed -> Font.BOLD
+        else -> SimpleTextAttributes.STYLE_PLAIN
+    }
+    append(fileName, SimpleTextAttributes(nameStyle, null))
+
+    if (showParentDir && parentDir.isNotEmpty()) {
+        append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+    }
+
+    if (value.oldRelativePath != null) {
+        append("  (← ${value.oldRelativePath})", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+    }
+
+    append(
+        "   +${value.addedLinesCount} / -${value.deletedLinesCount}  ",
+        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
+    )
+
+    when {
+        value.changeType == FileChangeType.DELETED && !value.isFullyReviewed -> {
             append(
-                symbol,
-                SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, if (selected) null else symbolColor)
+                "[${EzCrBundle.msg("tw.file.deletedBadge")}]",
+                SimpleTextAttributes(
+                    SimpleTextAttributes.STYLE_BOLD,
+                    if (selected) null else EzCrColors.BADGE_DELETED_FG
+                )
             )
-
-            val slashIdx = value.relativePath.lastIndexOf('/')
-            val fileName = if (slashIdx >= 0) value.relativePath.substring(slashIdx + 1) else value.relativePath
-            val parentDir = if (slashIdx > 0) value.relativePath.substring(0, slashIdx) else ""
-
-            val nameStyle = when {
-                value.changeType == FileChangeType.DELETED -> SimpleTextAttributes.STYLE_STRIKEOUT
-                !value.isFullyReviewed -> Font.BOLD
-                else -> SimpleTextAttributes.STYLE_PLAIN
-            }
-            append(fileName, SimpleTextAttributes(nameStyle, null))
-
-            if (parentDir.isNotEmpty()) {
-                append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-            }
-
-            if (value.oldRelativePath != null) {
-                append("  (← ${value.oldRelativePath})", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-            }
-
+        }
+        value.isFullyReviewed -> {
             append(
-                "   +${value.addedLinesCount} / -${value.deletedLinesCount}  ",
-                SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
+                "[${EzCrBundle.msg("tw.file.reviewedBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
+                SimpleTextAttributes(
+                    SimpleTextAttributes.STYLE_PLAIN,
+                    if (selected) null else EzCrColors.BADGE_REVIEWED_FG
+                )
             )
-
-            when {
-                value.changeType == FileChangeType.DELETED && !value.isFullyReviewed -> {
-                    append(
-                        "[${EzCrBundle.msg("tw.file.deletedBadge")}]",
-                        SimpleTextAttributes(
-                            SimpleTextAttributes.STYLE_BOLD,
-                            if (selected) null else EzCrColors.BADGE_DELETED_FG
-                        )
-                    )
-                }
-                value.isFullyReviewed -> {
-                    append(
-                        "[${EzCrBundle.msg("tw.file.reviewedBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
-                        SimpleTextAttributes(
-                            SimpleTextAttributes.STYLE_PLAIN,
-                            if (selected) null else EzCrColors.BADGE_REVIEWED_FG
-                        )
-                    )
-                }
-                else -> {
-                    append(
-                        "[${EzCrBundle.msg("tw.file.pendingBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
-                        SimpleTextAttributes(
-                            SimpleTextAttributes.STYLE_BOLD,
-                            if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
-                        )
-                    )
-                }
-            }
+        }
+        else -> {
+            append(
+                "[${EzCrBundle.msg("tw.file.pendingBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
+                SimpleTextAttributes(
+                    SimpleTextAttributes.STYLE_BOLD,
+                    if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
+                )
+            )
         }
     }
 }

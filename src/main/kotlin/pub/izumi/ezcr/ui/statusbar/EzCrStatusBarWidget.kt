@@ -15,7 +15,6 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.util.Consumer
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
@@ -106,15 +105,9 @@ class EzCrStatusBarWidget(private val project: Project) :
         if (!summary.hasActiveBaseline) {
             return EzCrBundle.msg("status.tooltip.noBaseline")
         }
-        val modeLabel = if (summary.comparisonMode == ComparisonMode.MERGE_BASE) {
-            EzCrBundle.msg("mode.mergeBase.short")
-        } else {
-            EzCrBundle.msg("mode.directTip.short")
-        }
         return EzCrBundle.msg(
             "status.tooltip",
             summary.resolvedTargetBranch,
-            modeLabel,
             summary.reviewedUnits,
             summary.totalUnits
         )

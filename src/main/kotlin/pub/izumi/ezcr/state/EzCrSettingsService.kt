@@ -8,7 +8,7 @@ import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.model.ComparisonMode
+import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.UiLanguage
 
 /**
@@ -25,12 +25,11 @@ class EzCrSettingsService(private val project: Project) :
 
     class StateBean {
         /**
-         * User-created active baseline ref (branch name, tag, or commit hash).
+         * Local or remote-tracking branch selected as the baseline.
          * Empty string (`""`) means no baseline is currently active.
          */
         var targetBranch: String = NO_BASELINE
         var targetDisplayLabel: String = ""
-        var comparisonMode: ComparisonMode = ComparisonMode.MERGE_BASE
         var includeUntrackedFiles: Boolean = false
         var language: UiLanguage = UiLanguage.ZH_CN
         var highlightingEnabled: Boolean = true
@@ -39,6 +38,7 @@ class EzCrSettingsService(private val project: Project) :
         var showScrollbarStripes: Boolean = true
         var decorateProjectTree: Boolean = true
         var ignoreTrimWhitespace: Boolean = false
+        var fileListViewMode: FileListViewMode = FileListViewMode.LIST
 
         // Optional RGB overrides (-1 means use theme-aware default color)
         var customUnreviewedBgLightRgb: Int = -1
@@ -80,6 +80,13 @@ class EzCrSettingsService(private val project: Project) :
             s.targetBranch = NO_BASELINE
             s.targetDisplayLabel = ""
         }
+    }
+
+    /**
+     * Persists tool-window file list presentation style without triggering a Git baseline re-diff.
+     */
+    fun setFileListViewMode(mode: FileListViewMode) {
+        stateBean.fileListViewMode = mode
     }
 
     fun updateSettings(mutator: (StateBean) -> Unit) {

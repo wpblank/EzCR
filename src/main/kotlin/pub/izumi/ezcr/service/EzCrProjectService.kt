@@ -103,7 +103,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
         hasActiveBaseline = EzCrSettingsService.getInstance(project).hasActiveBaseline,
         resolvedTargetBranch = EzCrSettingsService.getInstance(project).currentState.targetBranch,
         baseCommitShort = "",
-        comparisonMode = EzCrSettingsService.getInstance(project).currentState.comparisonMode,
         files = emptyList()
     )
 
@@ -177,7 +176,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
     }
 
     /**
-     * Sets a branch, tag, or commit selected in Git History (or branch picker) as the active Review Baseline.
+     * Sets the selected branch as the active Review Baseline.
      */
     fun activateBaseline(ref: String, displayLabel: String = ref) {
         if (project.isDisposed || ref.isBlank()) return
@@ -593,7 +592,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
             val settings = EzCrSettingsService.getInstance(project).currentState
             val target = settings.targetBranch
             val displayLabel = settings.targetDisplayLabel.ifBlank { target }
-            val mode = settings.comparisonMode
             val ignoreTrimWhitespace = settings.ignoreTrimWhitespace
             val includeUntracked = settings.includeUntrackedFiles
             val gitService = EzCrGitService.getInstance(project)
@@ -607,7 +605,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
                         hasActiveBaseline = false,
                         resolvedTargetBranch = "",
                         baseCommitShort = "",
-                        comparisonMode = mode,
                         files = emptyList()
                     )
                 )
@@ -626,7 +623,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             val pending = LinkedHashMap<EzCrGitService.ResolvedBaseline, List<EzCrGitService.RawChangedFile>>()
             for (repo in repos) {
                 if (generation != refreshGeneration) return
-                val baseline = gitService.resolveBaseline(repo, target, displayLabel, mode) ?: continue
+                val baseline = gitService.resolveBaseline(repo, target, displayLabel) ?: continue
                 val changedEntries = gitService.listChangedFilesAgainstWorkingTree(repo, baseline.baseCommitHash, includeUntracked)
                     .associateByTo(LinkedHashMap()) { it.relativePath }
 
@@ -692,7 +689,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
                     baselineValid = primaryBaseline != null,
                     resolvedTargetBranch = primaryBaseline?.resolvedTargetBranch ?: displayLabel,
                     baseCommitShort = primaryBaseline?.baseCommitHash?.take(7).orEmpty(),
-                    comparisonMode = mode,
                     files = sortedFiles
                 )
             )

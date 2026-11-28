@@ -42,7 +42,7 @@
                 id="EzCR.Git.SetBranchAsBaseline"
                 class="pub.izumi.ezcr.actions.SetGitBranchAsBaselineAction"
                 text="EzCR: 以此分支创建 Review 基线"
-                description="Set selected Git branch or tag as the active EzCR Review Baseline"/>
+                description="Set selected Git branch as the active EzCR Review Baseline"/>
             <action
                 id="EzCR.ClearBaseline"
                 class="pub.izumi.ezcr.actions.CloseActiveBaselineAction"

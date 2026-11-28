@@ -1,26 +1,14 @@
 package pub.izumi.ezcr.model
 
-/**
- * How EzCR resolves the baseline commit from the configured target branch.
- */
-enum class ComparisonMode {
-    /**
-     * Compare against `git merge-base HEAD <targetBranch>`.
-     * Matches GitHub/GitLab Pull Request / Merge Request semantics so upstream commits on
-     * `origin/master` that have not been merged locally do not appear as false reverse changes.
-     */
-    MERGE_BASE,
-
-    /**
-     * Compare directly against the tip commit of `<targetBranch>`.
-     */
-    DIRECT_TIP
-}
-
 enum class UiLanguage {
     ZH_CN,
     EN,
     AUTO
+}
+
+enum class FileListViewMode {
+    LIST,
+    TREE
 }
 
 /**
@@ -232,7 +220,6 @@ data class ProjectReviewSummary(
     val baselineValid: Boolean = true,
     val resolvedTargetBranch: String,
     val baseCommitShort: String,
-    val comparisonMode: ComparisonMode,
     val files: List<FileReviewSnapshot>
 ) {
     val totalFiles: Int = files.size

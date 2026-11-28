@@ -17,7 +17,6 @@ import git4idea.commands.GitLineHandler
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import git4idea.util.GitFileUtils
-import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.model.FileChangeType
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -26,7 +25,7 @@ import java.util.UUID
 /**
  * Read-only Git baseline interrogation service.
  *
- * Strictly executes read-only Git queries (`rev-parse`, `merge-base`, `diff`, `ls-files`, `check-ignore`, `cat-file`)
+ * Strictly executes read-only Git queries (`for-each-ref`, `diff`, `ls-files`, `check-ignore`, `cat-file`)
  * off the EDT and caches immutable `<commitSha>:<path>` blobs in memory for zero-latency editor switching.
  * Never mutates Git staging area, branches, stashes, or working tree files.
  */
@@ -98,52 +97,32 @@ class EzCrGitService(private val project: Project) {
     }
 
     /**
-     * Resolves the user-selected baseline ref (branch, tag, or commit hash) for [repo]
-     * without assuming `master` or touching local Git state.
-     * Returns `null` if [configuredTarget] is empty or does not exist in [repo].
+     * Resolves the current tip of the selected local or remote-tracking branch in [repo].
+     * Returns `null` if the branch is unset or missing.
      */
     fun resolveBaseline(
         repo: GitRepository,
         configuredTarget: String,
-        displayLabel: String,
-        mode: ComparisonMode
+        displayLabel: String
     ): ResolvedBaseline? {
         val trimmed = configuredTarget.trim()
         if (trimmed.isEmpty()) return null
 
         val localBranch = repo.currentBranchName ?: "DETACHED"
 
-        // Try exact remote ref, local branch ref, tag ref, or raw commit/ref expression
-        val refCandidates = listOf(
-            "refs/remotes/$trimmed",
-            "refs/heads/$trimmed",
-            "refs/tags/$trimmed",
-            trimmed
-        )
-
-        var targetTipSha: String? = null
-        for (candidate in refCandidates) {
-            val sha = revParseQuiet(repo.root, candidate)
-            if (!sha.isNullOrBlank()) {
-                targetTipSha = sha
-                break
-            }
-        }
-
-        val tipSha = targetTipSha ?: return null
-
-        val baseSha = if (mode == ComparisonMode.MERGE_BASE) {
-            computeMergeBase(repo.root, "HEAD", tipSha) ?: tipSha
+        val tipSha = if (trimmed.startsWith("refs/heads/") || trimmed.startsWith("refs/remotes/")) {
+            readBranchTip(repo.root, trimmed)
         } else {
-            tipSha
-        }
+            readBranchTip(repo.root, "refs/remotes/$trimmed")
+                ?: readBranchTip(repo.root, "refs/heads/$trimmed")
+        } ?: return null
 
         val effectiveLabel = displayLabel.trim().ifEmpty { trimmed }
         return ResolvedBaseline(
             repository = repo,
             localBranchOrHead = localBranch,
             resolvedTargetBranch = effectiveLabel,
-            baseCommitHash = baseSha
+            baseCommitHash = tipSha
         )
     }
 
@@ -357,24 +336,15 @@ class EzCrGitService(private val project: Project) {
         }
     }
 
-    private fun revParseQuiet(repoRoot: VirtualFile, ref: String): String? {
-        val handler = GitLineHandler(project, repoRoot, GitCommand.REV_PARSE).apply {
+    private fun readBranchTip(repoRoot: VirtualFile, ref: String): String? {
+        val handler = GitLineHandler(project, repoRoot, GitCommand.FOR_EACH_REF).apply {
             setSilent(true)
-            addParameters("--verify", "--quiet", "$ref^{commit}")
+            addParameters("--count=1", "--format=%(refname) %(objecttype) %(objectname)", "--", ref)
         }
         val res = Git.getInstance().runCommand(handler)
         if (!res.success()) return null
-        return res.outputAsJoinedString.trim().takeIf { it.length >= 7 }
-    }
-
-    private fun computeMergeBase(repoRoot: VirtualFile, headRef: String, targetRef: String): String? {
-        val handler = GitLineHandler(project, repoRoot, GitCommand.MERGE_BASE).apply {
-            setSilent(true)
-            addParameters(headRef, targetRef)
-        }
-        val res = Git.getInstance().runCommand(handler)
-        if (!res.success()) return null
-        return res.output.firstOrNull()?.trim()?.takeIf { it.length >= 7 }
+        val branchPrefix = "$ref commit "
+        return res.output.firstOrNull()?.takeIf { it.startsWith(branchPrefix) }?.removePrefix(branchPrefix)
     }
 
     companion object {

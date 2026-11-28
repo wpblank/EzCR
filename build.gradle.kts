@@ -44,16 +44,22 @@ intellijPlatform {
         version = project.version.toString()
         description = """
             Lightweight, line-level Code Review assistant for IntelliJ-based IDEs.<br/>
-            Select <b>any branch or commit directly in IDEA's Git History (Git Log)</b> to create your Review Baseline,
-            and mark changed lines across your workspace as <b>Reviewed</b> or <b>Unreviewed</b> without touching local Git status.<br/><br/>
+            Select a <b>branch in IDEA's Git History (Git Log)</b> to compare its latest commit with your working tree,
+            and mark changed lines as <b>Reviewed</b> or <b>Unreviewed</b> without touching local Git status.<br/><br/>
             <ul>
-                <li><b>Create Baseline from Git History:</b> Right-click any local/remote branch or commit in Git Log to set your Review Baseline.</li>
+                <li><b>Create Baseline from Git History:</b> Right-click a local or remote-tracking branch to set your Review Baseline.</li>
                 <li><b>Zero Git Pollution:</b> Review progress is stored strictly in local IDE workspace state and never alters Git staging, commits, or working tree status.</li>
                 <li><b>Three Clear Visual States:</b> Normal baseline code, Changed &amp; Unreviewed lines, and Changed &amp; Reviewed lines.</li>
                 <li><b>Quick Actions &amp; Shortcuts:</b> Select single or multiple lines and right-click (or press shortcuts) to mark or release review status.</li>
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.1.3</h3>
+            <ul>
+                <li>Compare the selected branch's latest commit with the working tree, including uncommitted edits.</li>
+                <li>Switch between a flat list and a directory tree for changed files in the EzCR Review tool window.</li>
+                <li>Expand or collapse all directories and mark or release review for all files in a selected directory.</li>
+            </ul>
             <h3>0.1.2</h3>
             <ul>
                 <li>Compare Git-tracked files by default. Untracked files can be enabled in project settings.</li>

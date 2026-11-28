@@ -15,7 +15,6 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.model.ComparisonMode
 import pub.izumi.ezcr.model.UiLanguage
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
@@ -32,16 +31,11 @@ import javax.swing.JPanel
  */
 class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
-    private data class ModeOption(val mode: ComparisonMode, val label: String) {
-        override fun toString(): String = label
-    }
-
     private data class LangOption(val lang: UiLanguage, val label: String) {
         override fun toString(): String = label
     }
 
     private val targetBranchField = JBTextField(24)
-    private val modeCombo = ComboBox<ModeOption>()
     private val includeUntrackedCheck = JBCheckBox()
     private val ignoreWhitespaceCheck = JBCheckBox()
     private val languageCombo = ComboBox<LangOption>()
@@ -62,12 +56,6 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     override fun getDisplayName(): String = EzCrBundle.msg("settings.displayName")
 
     override fun createComponent(): JComponent {
-        modeCombo.model = DefaultComboBoxModel(
-            arrayOf(
-                ModeOption(ComparisonMode.MERGE_BASE, EzCrBundle.msg("mode.mergeBase")),
-                ModeOption(ComparisonMode.DIRECT_TIP, EzCrBundle.msg("mode.directTip"))
-            )
-        )
         languageCombo.model = DefaultComboBoxModel(
             arrayOf(
                 LangOption(UiLanguage.ZH_CN, EzCrBundle.msg("lang.zh")),
@@ -132,7 +120,6 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.git")))
             .addLabeledComponent(EzCrBundle.msg("settings.targetBranch"), branchRow)
             .addComponentToRightColumn(hintLabel)
-            .addLabeledComponent(EzCrBundle.msg("settings.comparisonMode"), modeCombo)
             .addComponent(includeUntrackedCheck)
             .addComponent(ignoreWhitespaceCheck)
             .addVerticalGap(8)
@@ -166,7 +153,6 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         val s = EzCrSettingsService.getInstance(project).currentState
         if (colorsResetRequested) return true
         if (targetBranchField.text.trim() != s.targetBranch) return true
-        if ((modeCombo.selectedItem as? ModeOption)?.mode != s.comparisonMode) return true
         if ((languageCombo.selectedItem as? LangOption)?.lang != s.language) return true
         if (includeUntrackedCheck.isSelected != s.includeUntrackedFiles) return true
         if (ignoreWhitespaceCheck.isSelected != s.ignoreTrimWhitespace) return true
@@ -197,7 +183,6 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
                 s.targetBranch = enteredBranch
                 s.targetDisplayLabel = enteredBranch
             }
-            (modeCombo.selectedItem as? ModeOption)?.let { s.comparisonMode = it.mode }
             (languageCombo.selectedItem as? LangOption)?.let { s.language = it.lang }
             s.includeUntrackedFiles = includeUntrackedCheck.isSelected
             s.ignoreTrimWhitespace = ignoreWhitespaceCheck.isSelected
@@ -251,12 +236,6 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         colorsResetRequested = false
         val s = EzCrSettingsService.getInstance(project).currentState
         targetBranchField.text = s.targetBranch
-        for (i in 0 until modeCombo.itemCount) {
-            if (modeCombo.getItemAt(i).mode == s.comparisonMode) {
-                modeCombo.selectedIndex = i
-                break
-            }
-        }
         for (i in 0 until languageCombo.itemCount) {
             if (languageCombo.getItemAt(i).lang == s.language) {
                 languageCombo.selectedIndex = i

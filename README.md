@@ -3,7 +3,7 @@
 - **Plugin ID**: `pub.izumi.ezcr`
 
 **EzCR** 是一款轻量、简洁、精准到**行级别 (Line-Level)** 的 JetBrains IDE（IntelliJ IDEA、GoLand、PyCharm、WebStorm 等）代码 Review 插件。  
-你可以在 **IDEA 的 Git 历史 (`Git -> Log`) 界面中自由选择任意分支（本地分支、远端分支、标签或任意历史提交）创建 Review 基线**，随后项目内所有代码都会对比该基线进行行级已审 / 未审标注，且**全程与本地 Git 状态完全解耦、零污染**。
+你可以在 **IDEA 的 Git 历史 (`Git -> Log`) 界面中选择本地或远程跟踪分支创建 Review 基线**。EzCR 将该分支的最新提交与当前工作区对比，并进行行级已审 / 未审标注。
 
 ---
 
@@ -14,8 +14,7 @@
 1. **Git 历史左侧分支树 (`Git -> Log` 左侧 Branches 列表)**：
    - 在任意远端分支（如 `origin/release-2.0`、`origin/develop`、`origin/master`）或本地分支上**右键** -> 点击 **`EzCR: 以分支 'xxx' 创建 Review 基线`**。
 2. **Git 历史中间提交记录列表 (`Git -> Log` 提交图)**：
-   - 在任意一条带有分支标签的提交记录上**右键** -> 点击 **`EzCR: 以分支 'xxx' 创建 Review 基线`**；
-   - 或者在任意历史提交行上**右键** -> 点击 **`EzCR: 以此提交 (abc1234) 创建 Review 基线`**。
+   - 在带有分支名称的提交记录上**右键** -> 点击 **`EzCR: 以分支 'xxx' 创建 Review 基线`**。
 3. **顶部/底部 Git 分支弹窗 或 `EzCR Review` 面板**：
    - 在分支菜单或底部 `EzCR Review` 面板左上角下拉框中直接选择任意分支创建/切换基线；Review 结束后也可随时点击 **`关闭当前 Review 基线`**。
 
@@ -39,7 +38,7 @@
 ## 核心细节保障
 - **与本地 Git 状态 100% 互不干扰**：所有基线配置与已审记录仅保存在本地 IDE 工作区 (`WORKSPACE_FILE`) 中，绝不修改 `.git/index`、提交历史、`git notes` 或工作区文件。
 - **抗行号偏移 & 二次编辑自动重审**：上方增删代码导致下方行号平移时，已 Review 行保持不变；若某行已 Review 代码自身被再次修改，自动变回未 Review。
-- **支持双对比策略**：默认 `Merge-Base`（PR 分叉点对比模式，不受远端基线后续他人提交干扰），也可在面板一键切换为 `直接对比 (Direct Tip)`。
+- **工作区对比分支最新提交**。差异包含当前分支上已提交的改动、暂存和未暂存的改动，以及编辑器内未保存的修改。远程跟踪分支以本地最近获取的提交为准。
 
 ---
 
@@ -51,6 +50,6 @@
 
 打包产物路径：
 ```text
-/home/izumi/ezcr/build/distributions/ezcr-0.1.0.zip
+build/distributions/ezcr-<version>.zip
 ```
 在 IDEA 中打开 `Settings -> Plugins -> ⚙️ -> Install Plugin from Disk...`，选择上述 `.zip` 文件即可安装。
