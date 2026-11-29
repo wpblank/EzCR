@@ -102,6 +102,22 @@ class GitOutputParsingAndStateIsolationTest {
     }
 
     @Test
+    fun `deleting a project clears every baseline for exactly that repository and development branch`() {
+        val state = EzCrReviewStateService()
+        val owned = listOf("main", "origin/release").map { state.buildScopeId("/repo", "dev", it) }
+        val others = listOf(
+            state.buildScopeId("/repo", "dev2", "main"),
+            state.buildScopeId("/repo/nested", "dev", "main"),
+            state.buildScopeId("/repo::dev::nested", "dev", "main")
+        )
+        for (scope in owned + others) {
+            state.updateKeys(scope, "file", "blob", lineKeysToAdd = listOf("line"), deletionKeysToAdd = listOf("deletion"))
+        }
+        state.clearProjectScopes("/repo", "dev")
+        assertEquals(others.toSet(), state.getState().scopes.keys)
+    }
+
+    @Test
     fun `bilingual localization messages resolve cleanly in both Chinese and English`() {
         val sampleKeys = listOf(
             "plugin.name",
@@ -110,8 +126,9 @@ class GitOutputParsingAndStateIsolationTest {
             "tw.summary.progress",
             "status.pending",
             "settings.isolationNote",
-            "projects.changeConfirm",
-            "projects.changeMenu",
+            "projects.deleteConfirm",
+            "projects.select",
+            "projects.pairHint",
             "projects.locked"
         )
 

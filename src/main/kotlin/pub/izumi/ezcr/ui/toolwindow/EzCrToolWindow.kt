@@ -100,12 +100,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     private var filterUnreviewedOnly = false
     private val collapsedDirKeys = LinkedHashSet<String>()
     private var isUpdatingTree = false
-    private var lastBaselineBranch = ""
+    private var selectedProject: ReviewProject? = null
+    private var checkoutAtSelection: String? = null
+    private var displayedProject: ReviewProject? = null
+    private var displayedSummary = EzCrProjectService.getInstance(project).getLatestSummary()
 
-    private val branchButton = JButton().apply {
+    internal val projectButton = JButton().apply {
         isFocusable = false
-        addActionListener { showBranchChooserPopup(this) }
+        addActionListener { showProjectMenu(this) }
     }
+    internal val branchPairLabel = JBLabel()
 
     private val progressBar = JProgressBar(0, 100).apply {
         isStringPainted = true
@@ -130,8 +134,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         val controlsRow = JPanel(BorderLayout(JBUI.scale(8), 0))
         val leftControls = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
             isOpaque = false
-            add(JBLabel(EzCrBundle.msg("tw.targetLabel")))
-            add(branchButton)
+            add(projectButton)
+            add(branchPairLabel)
         }
         controlsRow.add(leftControls, BorderLayout.WEST)
 
@@ -197,7 +201,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
+                e.presentation.isEnabled = displayedSummary.hasActiveBaseline
             }
 
             override fun actionPerformed(e: AnActionEvent) {
@@ -233,11 +237,13 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
+                e.presentation.isEnabled = displayedSummary.unreviewedUnits > 0
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                EzCrProjectService.getInstance(project).navigateUnreviewed(null, forward = true)
+                displayedSummary.files.firstOrNull { it.unreviewedUnits > 0 }?.let {
+                    EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(it)
+                }
             }
         })
 
@@ -351,7 +357,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().reviewedUnits > 0
+                e.presentation.isEnabled = displayedSummary.reviewedUnits > 0
             }
 
             override fun actionPerformed(e: AnActionEvent) {
@@ -366,7 +372,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
+                e.presentation.isEnabled = displayedSummary.hasActiveBaseline
             }
 
             override fun actionPerformed(e: AnActionEvent) {
@@ -627,16 +633,26 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         popupMenu.component.show(comp, x, y)
     }
 
+    internal fun projectMenu() = ReviewProjectUi.projectMenu(project, displayedProject, ::selectProject)
+
+    private fun selectProject(entry: ReviewProject?) {
+        selectedProject = entry
+        checkoutAtSelection = entry?.let { selection ->
+            EzCrGitService.getInstance(project).getRepositories().find { it.root.path == selection.repoRoot }?.currentBranchName
+        }
+        rebuildView()
+    }
+
     private fun chooseActiveProject(): ReviewProject? {
+        displayedProject?.let { return it }
         val repos = EzCrGitService.getInstance(project).getRepositories().filter { ReviewProjectUi.active(project, it) != null }
         return ReviewProjectUi.chooseRepository(project, repos)?.let { ReviewProjectUi.active(project, it) }
     }
 
-    private fun showBranchChooserPopup(anchor: JComponent) {
-        val group = ReviewProjectUi.baselineMenu(project)
+    private fun showProjectMenu(anchor: JComponent) {
         val popup = JBPopupFactory.getInstance().createActionGroupPopup(
-            EzCrBundle.msg("tw.switchBranch"),
-            group,
+            EzCrBundle.msg("projects.select"),
+            projectMenu(),
             DataContext.EMPTY_CONTEXT,
             JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
             true
@@ -672,27 +688,44 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         revealSelectedFilesInTree: Boolean
     ) {
         val service = EzCrProjectService.getInstance(project)
-        val summary = service.getLatestSummary()
-        renderRefreshProgress()
-        branchButton.toolTipText = null
-
-        if (summary.projectLabel != lastBaselineBranch) {
-            collapsedDirKeys.clear()
-            lastBaselineBranch = summary.projectLabel
+        val settings = EzCrSettingsService.getInstance(project)
+        val repos = EzCrGitService.getInstance(project).getRepositories()
+        val requested = selectedProject
+        if (requested != null) {
+            val checkout = repos.find { it.root.path == requested.repoRoot }?.currentBranchName
+            selectedProject = if (checkout == checkoutAtSelection) settings.projectFor(requested.repoRoot, requested.localBranch) else null
         }
+        val checkedOut = repos.mapNotNull { settings.projectFor(it.root.path, it.currentBranchName) }
+        val entry = selectedProject ?: checkedOut.filter { it.enabled }.singleOrNull() ?: checkedOut.singleOrNull()
+        val repo = repos.find { it.root.path == entry?.repoRoot }
+        val summary = if (entry != null && service.isComparisonCurrent()) service.summaryForProject(entry, repo) else service.getLatestSummary()
+        if (entry != displayedProject) {
+            collapsedDirKeys.clear()
+            fileList.clearSelection()
+            fileTree.clearSelection()
+        }
+        displayedProject = entry
+        displayedSummary = summary
+        val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.count { it.enabled } > 1) "projects.all" else "projects.select")
+        projectButton.text = "$label ▾"
+        projectButton.toolTipText = entry?.repoRoot ?: EzCrBundle.msg("projects.select")
+        projectButton.isEnabled = repos.isNotEmpty() || settings.currentState.reviewProjects.isNotEmpty()
+        branchPairLabel.isVisible = entry != null
+        branchPairLabel.text = entry?.branchPair().orEmpty()
+        branchPairLabel.toolTipText = entry?.let {
+            val sha = summary.baseCommitShort.takeIf(String::isNotEmpty)?.let { " ($it)" }.orEmpty()
+            EzCrBundle.msg("projects.pairHint", it.localBranch, it.targetBranch + sha)
+        }
+        renderRefreshProgress()
 
         if (!service.isComparisonCurrent()) {
-            branchButton.text = EzCrBundle.msg("tw.selectBranchBtn")
-            branchButton.isEnabled = true
             summaryLabel.text = ""
             progressBar.isVisible = false
             clearViews("")
             return
         }
 
-        if (!summary.hasGitRepo) {
-            branchButton.text = EzCrBundle.msg("tw.selectBranchBtn")
-            branchButton.isEnabled = false
+        if (!summary.hasGitRepo && entry == null) {
             summaryLabel.text = EzCrBundle.msg("tw.summary.noRepo")
             summaryLabel.foreground = JBColor.GRAY
             progressBar.isVisible = false
@@ -700,22 +733,15 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             return
         }
 
-        branchButton.isEnabled = true
-
         if (!summary.hasActiveBaseline) {
-            branchButton.text = EzCrBundle.msg("tw.selectBranchBtn")
             summaryLabel.text = summary.inactiveHint.ifEmpty { EzCrBundle.msg("tw.summary.noBaseline") }
             summaryLabel.foreground = JBColor.GRAY
             progressBar.isVisible = false
-            clearViews(EzCrBundle.msg("tw.empty.noBaseline"))
+            clearViews(if (entry == null) EzCrBundle.msg("tw.empty.noBaseline") else "")
             return
         }
 
-        val shortShaSuffix = if (summary.baseCommitShort.isNotEmpty()) " (${summary.baseCommitShort})" else ""
-        branchButton.text = "${summary.projectLabel}$shortShaSuffix ▾"
-
         val missing = summary.unresolvedProjects.joinToString()
-        branchButton.toolTipText = if (missing.isEmpty()) null else EzCrBundle.msg("projects.unresolved", missing)
         if (!summary.baselineValid) {
             summaryLabel.text = EzCrBundle.msg("projects.unresolved", missing)
             summaryLabel.foreground = EzCrColors.BADGE_DELETED_FG

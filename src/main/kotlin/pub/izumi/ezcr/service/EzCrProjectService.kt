@@ -208,12 +208,41 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
     }
 
+    fun deleteProject(entry: ReviewProject, afterDeletion: () -> Unit) {
+        if (project.isDisposed) return
+        bgExecutor.submit {
+            if (EzCrSettingsService.getInstance(project).deleteProject(entry)) {
+                scheduleFullRefresh(0, settingsChanged = true)
+            } else {
+                notifyInfo(EzCrBundle.msg("projects.changed"))
+            }
+            ApplicationManager.getApplication().invokeLater({
+                if (!project.isDisposed) afterDeletion()
+            }, ModalityState.any())
+        }
+    }
+
     private fun isCheckedOut(entry: ReviewProject): Boolean =
         EzCrGitService.getInstance(project).getRepositories().any {
             it.root.path == entry.repoRoot && it.currentBranchName == entry.localBranch
         }
 
     fun getLatestSummary(): ProjectReviewSummary = latestSummary
+
+    fun summaryForProject(entry: ReviewProject, repo: GitRepository?): ProjectReviewSummary = synchronized(refreshLock) {
+        val root = entry.repoRoot
+        if (repo?.currentBranchName != entry.localBranch || observedBranches[root] != entry.localBranch) {
+            return ProjectReviewSummary(
+                hasGitRepo = repo != null, hasActiveBaseline = false,
+                resolvedTargetBranch = entry.targetBranch, baseCommitShort = "", files = emptyList(),
+                inactiveHint = if (repo == null) EzCrBundle.msg("projects.missingRepo", root)
+                    else EzCrBundle.msg("projects.checkoutHint", entry.localBranch)
+            )
+        }
+        if (observedBranches.size == 1) return latestSummary
+        buildSummary(mapOf(root to entry.localBranch), repoBaselines.filterKeys { it == root },
+            latestSummary.files.filter { it.repoRootPath == root })
+    }
 
     fun isComparisonCurrent(): Boolean = publishedGeneration == refreshGeneration
 
@@ -238,7 +267,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
     }
 
     private fun isLive(snapshot: FileReviewSnapshot): Boolean {
-        if (!isComparisonCurrent()) return false
+        if (snapshot.comparisonGeneration != refreshGeneration || !isComparisonCurrent()) return false
         val baseline = repoBaselines[snapshot.repoRootPath] ?: return false
         return baseline.repository.currentBranchName == baseline.localBranchOrHead &&
             snapshotMap[fileKey(snapshot.repoRootPath, snapshot.relativePath)]?.reviewScopeId == snapshot.reviewScopeId
@@ -313,8 +342,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
                     getSnapshotForVirtualFile(file)
                 } ?: return@submit
 
-            val stateService = EzCrReviewStateService.getInstance(project)
-            val scopeId = snap.reviewScopeId
             val minSel = selectedLines.minOrNull() ?: return@submit
             val maxSel = selectedLines.maxOrNull() ?: return@submit
 
@@ -335,24 +362,8 @@ class EzCrProjectService(private val project: Project) : Disposable {
 
             if (lineKeys.isEmpty() && delKeys.isEmpty()) return@submit
 
-            if (reviewed) {
-                stateService.updateKeys(
-                    scopeId = scopeId,
-                    relativePath = snap.relativePath,
-                    baseBlobHash = snap.baseBlobHash,
-                    lineKeysToAdd = lineKeys,
-                    deletionKeysToAdd = delKeys
-                )
-            } else {
-                stateService.updateKeys(
-                    scopeId = scopeId,
-                    relativePath = snap.relativePath,
-                    baseBlobHash = snap.baseBlobHash,
-                    lineKeysToRemove = lineKeys,
-                    deletionKeysToRemove = delKeys
-                )
-            }
-
+            if (!isLive(snap)) return@submit
+            updateReviewKeys(snap, lineKeys, delKeys, reviewed)
             refreshSingleVirtualFileInternal(file)
         }
     }
@@ -392,31 +403,21 @@ class EzCrProjectService(private val project: Project) : Disposable {
         if (project.isDisposed) return
         bgExecutor.submit {
             val snap = getSnapshotForVirtualFile(file) ?: return@submit
-            if (snapshot.reviewScopeId != snap.reviewScopeId || hunk !in snap.hunks) return@submit
-            val stateService = EzCrReviewStateService.getInstance(project)
-            val scopeId = snap.reviewScopeId
-
-            val lineKeys = hunk.currentLineKeys.values.map { it.serialize() }
-            val delKeys = listOfNotNull(hunk.deletionKey?.serialize())
-
-            if (reviewed) {
-                stateService.updateKeys(
-                    scopeId = scopeId,
-                    relativePath = snap.relativePath,
-                    baseBlobHash = snap.baseBlobHash,
-                    lineKeysToAdd = lineKeys,
-                    deletionKeysToAdd = delKeys
-                )
-            } else {
-                stateService.updateKeys(
-                    scopeId = scopeId,
-                    relativePath = snap.relativePath,
-                    baseBlobHash = snap.baseBlobHash,
-                    lineKeysToRemove = lineKeys,
-                    deletionKeysToRemove = delKeys
-                )
-            }
+            if (!isLive(snapshot) || hunk !in snap.hunks) return@submit
+            updateReviewKeys(snap, hunk.currentLineKeys.values.map { it.serialize() },
+                listOfNotNull(hunk.deletionKey?.serialize()), reviewed)
             refreshSingleVirtualFileInternal(file)
+        }
+    }
+
+    private fun updateReviewKeys(snap: FileReviewSnapshot, lines: Collection<String>, deletions: Collection<String>, reviewed: Boolean) {
+        val state = EzCrReviewStateService.getInstance(project)
+        if (reviewed) {
+            state.updateKeys(snap.reviewScopeId, snap.relativePath, snap.baseBlobHash,
+                lineKeysToAdd = lines, deletionKeysToAdd = deletions)
+        } else {
+            state.updateKeys(snap.reviewScopeId, snap.relativePath, snap.baseBlobHash,
+                lineKeysToRemove = lines, deletionKeysToRemove = deletions)
         }
     }
 
@@ -425,10 +426,9 @@ class EzCrProjectService(private val project: Project) : Disposable {
         bgExecutor.submit {
             val stateService = EzCrReviewStateService.getInstance(project)
             for (snap in snapshots) {
-                if (!isLive(snap)) continue
-                val current = snapshotMap[fileKey(snap.repoRootPath, snap.relativePath)] ?: continue
-                if (current != snap) continue
-                stateService.setSnapshotReviewed(snap.reviewScopeId, snap, reviewed)
+                if (isLive(snap) && snapshotMap[fileKey(snap.repoRootPath, snap.relativePath)] == snap) {
+                    stateService.setSnapshotReviewed(snap.reviewScopeId, snap, reviewed)
+                }
             }
             runFullRefreshInternal()
         }
@@ -439,7 +439,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         bgExecutor.submit {
             val settings = EzCrSettingsService.getInstance(project)
             val state = EzCrReviewStateService.getInstance(project)
-            if (!isCheckedOut(entry) || settings.projectFor(entry.repoRoot, entry.localBranch) != entry) return@submit
+            if (!isCheckedOut(entry) || settings.projectFor(entry.repoRoot, entry.localBranch) !== entry) return@submit
             state.clearScope(state.buildScopeId(entry.repoRoot, entry.localBranch, entry.targetBranch))
             runFullRefreshInternal()
         }
@@ -614,7 +614,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
             val active = synchronized(refreshLock) {
                 if (generation != refreshGeneration || repos.any { it.currentBranchName != checkedOut[it.root.path] }) return
                 observedBranches = checkedOut
-                projectSettings.migrateLegacy(checkedOut)
                 repos.mapNotNull { repo ->
                     projectSettings.projectFor(repo.root.path, checkedOut[repo.root.path])
                         ?.takeIf { it.enabled }?.let { repo to it }
@@ -626,7 +625,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             }
 
             val single = active.singleOrNull()?.second
-            val displayLabel = single?.baselineLabel() ?: EzCrBundle.msg("projects.count", active.size)
+            val displayLabel = single?.targetBranch ?: EzCrBundle.msg("projects.count", active.size)
             if (!updateRefreshProgress(generation, BaselineRefreshProgress(displayLabel))) return
             val unsavedDocs = ReadAction.nonBlocking<Map<String, Pair<VirtualFile, CharSequence>>> {
                 val fdm = FileDocumentManager.getInstance()
@@ -639,7 +638,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             val pending = LinkedHashMap<EzCrGitService.ResolvedBaseline, List<EzCrGitService.RawChangedFile>>()
             for ((repo, entry) in active) {
                 if (generation != refreshGeneration) return
-                val baseline = gitService.resolveBaseline(repo, entry.targetBranch, entry.baselineLabel()) ?: continue
+                val baseline = gitService.resolveBaseline(repo, entry.targetBranch) ?: continue
                 if (baseline.localBranchOrHead != entry.localBranch) return
                 val changedEntries = gitService.listChangedFilesAgainstWorkingTree(repo, baseline.baseCommitHash, includeUntracked)
                     .associateByTo(LinkedHashMap()) { it.relativePath }
@@ -737,7 +736,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         val single = active.singleOrNull()
         val label = when (active.size) {
             0 -> ""
-            1 -> active.first().baselineLabel()
+            1 -> active.first().targetBranch
             else -> EzCrBundle.msg("projects.count", active.size)
         }
         val inactiveHint = if (active.isEmpty() && checkedOut.size == 1) {
@@ -952,8 +951,9 @@ class EzCrProjectService(private val project: Project) : Disposable {
             relativePath = entry.relativePath,
             oldRelativePath = entry.oldRelativePath,
             changeType = entry.changeType,
-            targetBranch = baseline.resolvedTargetBranch,
+            targetBranch = baseline.configuredTarget,
             reviewScopeId = scopeId,
+            comparisonGeneration = generation,
             baseRevision = baseline.baseCommitHash,
             baseText = baseText,
             currentText = currentText,

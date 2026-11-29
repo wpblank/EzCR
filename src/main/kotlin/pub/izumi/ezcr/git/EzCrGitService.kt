@@ -37,7 +37,6 @@ class EzCrGitService(private val project: Project) {
     data class ResolvedBaseline(
         val repository: GitRepository,
         val localBranchOrHead: String,
-        val resolvedTargetBranch: String,
         val baseCommitHash: String,
         val configuredTarget: String
     )
@@ -81,16 +80,16 @@ class EzCrGitService(private val project: Project) {
         return manager.getRepositoryForFile(file)
     }
 
-    fun listAvailableBranchNames(repo: GitRepository, fullyQualified: Boolean = false): List<String> {
+    fun listAvailableBranchNames(repo: GitRepository): List<String> {
         val names = LinkedHashSet<String>()
         // Remote branches first (sorted cleanly), then local branches
         repo.branches.remoteBranches
-            .map { if (fullyQualified) "refs/remotes/${it.nameForLocalOperations}" else it.nameForLocalOperations }
+            .map { it.nameForLocalOperations }
             .sorted()
             .forEach { names.add(it) }
 
         repo.branches.localBranches
-            .map { if (fullyQualified) "refs/heads/${it.name}" else it.name }
+            .map { it.name }
             .sorted()
             .forEach { names.add(it) }
 
@@ -103,8 +102,7 @@ class EzCrGitService(private val project: Project) {
      */
     fun resolveBaseline(
         repo: GitRepository,
-        configuredTarget: String,
-        displayLabel: String
+        configuredTarget: String
     ): ResolvedBaseline? {
         val trimmed = configuredTarget.trim()
         if (trimmed.isEmpty()) return null
@@ -118,11 +116,9 @@ class EzCrGitService(private val project: Project) {
                 ?: readBranchTip(repo.root, "refs/heads/$trimmed")
         } ?: return null
 
-        val effectiveLabel = displayLabel.trim().ifEmpty { trimmed }
         return ResolvedBaseline(
             repository = repo,
             localBranchOrHead = localBranch,
-            resolvedTargetBranch = effectiveLabel,
             baseCommitHash = tipSha,
             configuredTarget = trimmed
         )

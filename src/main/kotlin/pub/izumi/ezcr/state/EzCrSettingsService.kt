@@ -17,15 +17,14 @@ data class ReviewProject(
     var localBranch: String = "",
     var name: String = "",
     var targetBranch: String = "",
-    var targetDisplayLabel: String = "",
     var enabled: Boolean = true
 ) {
     fun displayName(): String = name.ifEmpty { EzCrBundle.msg("projects.default") }
     fun hasName(candidate: String): Boolean =
         if (name.isEmpty()) EzCrBundle.isDefaultProjectName(candidate) else name.equals(candidate, ignoreCase = true)
 
-    fun baselineLabel(): String = targetDisplayLabel.ifBlank { targetBranch }
-    fun description(): String = "${displayName()} · $localBranch → ${baselineLabel()}"
+    fun branchPair(): String = "$localBranch → $targetBranch"
+    fun description(): String = "${displayName()} · ${branchPair()}"
 }
 
 /**
@@ -41,9 +40,6 @@ class EzCrSettingsService(private val project: Project) :
     PersistentStateComponent<EzCrSettingsService.StateBean> {
 
     class StateBean {
-        // Read legacy workspace XML until Git roots are available for migration.
-        var targetBranch: String = ""
-        var targetDisplayLabel: String = ""
         @Volatile var reviewProjects: List<ReviewProject> = emptyList()
         var includeUntrackedFiles: Boolean = false
         var language: UiLanguage = UiLanguage.ZH_CN
@@ -83,39 +79,6 @@ class EzCrSettingsService(private val project: Project) :
     fun projectFor(root: String, branch: String?): ReviewProject? =
         branch?.let { stateBean.reviewProjects.firstOrNull { it.repoRoot == root && it.localBranch == branch } }
 
-    /** Detached roots keep their legacy baseline pending until a local branch is checked out. */
-    @Synchronized
-    fun migrateLegacy(checkedOut: Map<String, String?>) {
-        if (checkedOut.isEmpty()) return
-        val s = stateBean
-        if (s.targetBranch.isNotBlank()) {
-            val progress = EzCrReviewStateService.getInstance(project)
-            val migrated = mutableListOf<ReviewProject>()
-            for ((root, branch) in checkedOut) {
-                if (s.reviewProjects.any { it.repoRoot == root }) continue
-                val reviewed = progress.reviewedBranchesFor(root, s.targetBranch)
-                val defaultBranch = branch ?: reviewed.firstOrNull().orEmpty()
-                migrated += ReviewProject(root, defaultBranch, targetBranch = s.targetBranch, targetDisplayLabel = s.targetDisplayLabel)
-                for (previous in reviewed.filter { it != defaultBranch }) {
-                    var name = previous
-                    var suffix = 2
-                    while (migrated.any { it.repoRoot == root && it.hasName(name) }) {
-                        name = "$previous (${suffix++})"
-                    }
-                    migrated += ReviewProject(root, previous, name, s.targetBranch, s.targetDisplayLabel)
-                }
-            }
-            s.reviewProjects = s.reviewProjects + migrated
-            s.targetBranch = ""
-            s.targetDisplayLabel = ""
-        }
-        if (s.reviewProjects.any { it.localBranch.isEmpty() && checkedOut[it.repoRoot] != null }) {
-            s.reviewProjects = s.reviewProjects.map {
-                if (it.localBranch.isEmpty()) it.copy(localBranch = checkedOut[it.repoRoot].orEmpty()) else it
-            }
-        }
-    }
-
     fun nameAvailable(root: String, branch: String, name: String): Boolean =
         name.isNotBlank() && stateBean.reviewProjects.none {
             it.repoRoot == root && it.localBranch != branch && it.hasName(name.trim())
@@ -145,22 +108,10 @@ class EzCrSettingsService(private val project: Project) :
         return true
     }
 
-    /** Compare against the binding shown in the confirmation dialog, including its closed state. */
-    fun changeBaseline(expected: ReviewProject, target: String): Boolean {
-        val ref = target.trim()
-        synchronized(this) {
-            if (ref.isEmpty() || ref == expected.targetBranch || projectFor(expected.repoRoot, expected.localBranch) != expected) {
-                return false
-            }
-            replaceProject(expected.copy(targetBranch = ref, targetDisplayLabel = ""))
-        }
-        publishSettingsChanged()
-        return true
-    }
-
     fun renameProject(entry: ReviewProject, name: String): Boolean {
         synchronized(this) {
-            val current = projectFor(entry.repoRoot, entry.localBranch) ?: return false
+            val current = projectFor(entry.repoRoot, entry.localBranch)
+            if (current !== entry) return false
             if (!nameAvailable(entry.repoRoot, entry.localBranch, name)) return false
             if (current.displayName() == name.trim()) return true
             replaceProject(current.copy(name = name.trim()))
@@ -171,10 +122,18 @@ class EzCrSettingsService(private val project: Project) :
 
     fun closeProject(entry: ReviewProject): Boolean {
         synchronized(this) {
-            if (!entry.enabled || projectFor(entry.repoRoot, entry.localBranch) != entry) return false
+            if (!entry.enabled || projectFor(entry.repoRoot, entry.localBranch) !== entry) return false
             replaceProject(entry.copy(enabled = false))
         }
         publishSettingsChanged()
+        return true
+    }
+
+    @Synchronized
+    internal fun deleteProject(entry: ReviewProject): Boolean {
+        if (projectFor(entry.repoRoot, entry.localBranch) !== entry) return false
+        EzCrReviewStateService.getInstance(project).clearProjectScopes(entry.repoRoot, entry.localBranch)
+        stateBean.reviewProjects = stateBean.reviewProjects - entry
         return true
     }
 

@@ -118,7 +118,7 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
             }
         })
 
-        val branchSubmenu = ReviewProjectUi.baselineMenu(project)
+        val branchSubmenu = ReviewProjectUi.projectMenu(project)
         branchSubmenu.templatePresentation.text = EzCrBundle.msg("projects.title")
         branchSubmenu.isPopup = true
         group.addSeparator()

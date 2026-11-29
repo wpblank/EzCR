@@ -37,7 +37,6 @@ object ReviewProjectUi {
         }
         val settings = EzCrSettingsService.getInstance(project)
         val git = EzCrGitService.getInstance(project)
-        settings.migrateLegacy(git.getRepositories().associate { it.root.path to it.currentBranchName })
         val root = repo.root.path
         val existing = settings.projectFor(root, branch)
         if (repo.currentBranchName != branch) {
@@ -51,7 +50,7 @@ object ReviewProjectUi {
         val name = if (existing == null && settings.currentState.reviewProjects.any { it.repoRoot == root }) {
             askName(project, root, branch, target, "") ?: return false
         } else null
-        if (repo !in git.getRepositories() || repo.currentBranchName != branch || existing != settings.projectFor(root, branch)) {
+        if (repo !in git.getRepositories() || repo.currentBranchName != branch || existing !== settings.projectFor(root, branch)) {
             service.notifyInfo(EzCrBundle.msg("projects.changed"))
             return false
         }
@@ -60,37 +59,6 @@ object ReviewProjectUi {
             service.notifyInfo(EzCrBundle.msg("notify.baselineCreated", settings.projectFor(root, branch)!!.description()))
         }
         return saved
-    }
-
-    // Older settings may store full Git refs. Keep that spelling so switching back finds the same review scope.
-    private fun changeTargets(git: EzCrGitService, repo: GitRepository, entry: ReviewProject): List<String> {
-        val ref = entry.targetBranch
-        val qualified = ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/")
-        return git.listAvailableBranchNames(repo, fullyQualified = qualified).filter { it != ref }
-    }
-
-    private fun confirmBaselineChange(project: Project, repo: GitRepository, entry: ReviewProject, target: String): Boolean {
-        val settings = EzCrSettingsService.getInstance(project)
-        val service = EzCrProjectService.getInstance(project)
-        val git = EzCrGitService.getInstance(project)
-        fun stillAvailable() = repo.root.path == entry.repoRoot && repo in git.getRepositories() &&
-            repo.currentBranchName == entry.localBranch && settings.projectFor(entry.repoRoot, entry.localBranch) == entry &&
-            target in changeTargets(git, repo, entry)
-
-        if (target == entry.targetBranch) return false
-        if (!stillAvailable()) {
-            service.notifyInfo(EzCrBundle.msg("projects.changed"))
-            return false
-        }
-        val answer = Messages.showDialog(
-            project, EzCrBundle.msg("projects.changeConfirm", entry.displayName(), entry.localBranch, entry.targetBranch, target),
-            EzCrBundle.msg("projects.changeTitle"), arrayOf(EzCrBundle.msg("projects.changeButton"), Messages.getCancelButton()),
-            1, Messages.getWarningIcon()
-        )
-        if (answer != 0) return false
-        if (stillAvailable() && settings.changeBaseline(entry, target)) return true
-        service.notifyInfo(EzCrBundle.msg("projects.changed"))
-        return false
     }
 
     private fun askName(project: Project, root: String, branch: String, target: String, initial: String): String? {
@@ -112,74 +80,92 @@ object ReviewProjectUi {
         if (answer == Messages.YES) EzCrProjectService.getInstance(project).clearProjectReviews(entry)
     }
 
-    fun baselineMenu(project: Project, afterAction: () -> Unit = {}): DefaultActionGroup {
-        fun action(label: String, run: () -> Unit): AnAction = object : AnAction(label), DumbAware {
-            override fun getActionUpdateThread() = ActionUpdateThread.BGT
-            override fun actionPerformed(e: AnActionEvent) {
-                run()
-                afterAction()
-            }
-        }
+    private fun action(label: String, run: () -> Unit): AnAction = object : AnAction(label), DumbAware {
+        override fun getActionUpdateThread() = ActionUpdateThread.BGT
+        override fun actionPerformed(e: AnActionEvent) = run()
+    }
 
-        val group = DefaultActionGroup()
-        val git = EzCrGitService.getInstance(project)
-        val repos = git.getRepositories()
+    private fun addProjectActions(menu: DefaultActionGroup, project: Project, repo: GitRepository?, entry: ReviewProject, afterAction: () -> Unit) {
         val settings = EzCrSettingsService.getInstance(project)
-        for (repo in repos) {
-            val menu = if (repos.size == 1) group else DefaultActionGroup(repo.root.presentableUrl, true).also { group.add(it) }
-            val branch = repo.currentBranchName
-            val entry = settings.projectFor(repo.root.path, branch)
-            val saved = settings.currentState.reviewProjects.filter { it.repoRoot == repo.root.path && it.localBranch.isNotEmpty() }
-            if (saved.isNotEmpty()) {
-                val projects = DefaultActionGroup(EzCrBundle.msg("projects.saved"), true)
-                for (item in saved) {
-                    val label = when {
-                        !item.enabled -> EzCrBundle.msg("projects.paused", item.description())
-                        item == entry -> "✓ ${item.description()}"
-                        else -> item.description()
-                    }
-                    val actions = DefaultActionGroup(label, true)
-                    actions.add(action(EzCrBundle.msg("projects.rename")) {
-                        askName(project, item.repoRoot, item.localBranch, item.baselineLabel(), item.displayName())?.let {
-                            settings.renameProject(item, it)
-                        }
-                    })
-                    if (item == entry) {
-                        val alternatives = changeTargets(git, repo, item)
-                        if (alternatives.isNotEmpty()) {
-                            val change = DefaultActionGroup(EzCrBundle.msg("projects.changeMenu"), true)
-                            for (target in alternatives) {
-                                change.add(action(target) { confirmBaselineChange(project, repo, item, target) })
-                            }
-                            actions.add(change)
-                        }
-                    }
-                    if (item == entry && !item.enabled) {
-                        actions.add(action(EzCrBundle.msg("projects.resume")) {
-                            createOrResume(project, repo, branch, item.targetBranch)
-                        })
-                    }
-                    projects.add(actions)
-                }
-                menu.add(projects)
-                menu.addSeparator()
-            }
-            if (entry?.enabled == true) {
-                menu.add(action(EzCrBundle.msg("git.clearBaseline", entry.displayName())) {
+        if (repo?.currentBranchName == entry.localBranch) {
+            if (entry.enabled) {
+                menu.add(action(EzCrBundle.msg("git.clearBaseline.short")) {
                     EzCrProjectService.getInstance(project).closeProject(entry)
+                    afterAction()
+                })
+            } else {
+                menu.add(action(EzCrBundle.msg("projects.resume")) {
+                    if (settings.projectFor(entry.repoRoot, entry.localBranch) === entry) {
+                        createOrResume(project, repo, entry.localBranch, entry.targetBranch)
+                    }
+                    afterAction()
                 })
             }
-            if (entry != null) continue
-            if (branch == null) {
+        }
+        menu.add(action(EzCrBundle.msg("projects.rename")) {
+            askName(project, entry.repoRoot, entry.localBranch, entry.targetBranch, entry.displayName())?.let {
+                settings.renameProject(entry, it)
+            }
+            afterAction()
+        })
+        menu.add(action(EzCrBundle.msg("projects.delete")) {
+            val answer = Messages.showDialog(project,
+                EzCrBundle.msg("projects.deleteConfirm", entry.displayName(), entry.localBranch, entry.repoRoot),
+                EzCrBundle.msg("projects.deleteTitle"), arrayOf(EzCrBundle.msg("projects.deleteButton"), Messages.getCancelButton()),
+                1, Messages.getWarningIcon())
+            if (answer == 0) EzCrProjectService.getInstance(project).deleteProject(entry, afterAction)
+        })
+    }
+
+    /** In the tool window project rows select the visible review. Other entry points open its actions. */
+    fun projectMenu(
+        project: Project,
+        selected: ReviewProject? = null,
+        onSelect: ((ReviewProject?) -> Unit)? = null,
+        afterAction: () -> Unit = {}
+    ): DefaultActionGroup {
+        val group = DefaultActionGroup()
+        val git = EzCrGitService.getInstance(project)
+        val repos = git.getRepositories().associateBy { it.root.path }
+        val settings = EzCrSettingsService.getInstance(project)
+        val saved = settings.currentState.reviewProjects.groupBy { it.repoRoot }
+        val roots = repos.keys + saved.keys
+        if (onSelect != null && repos.values.count { active(project, it) != null } > 1) {
+            group.add(action(EzCrBundle.msg("projects.all")) { onSelect(null) })
+        }
+        for (root in roots) {
+            val repo = repos[root]
+            val menu = if (roots.size == 1) group else DefaultActionGroup(repo?.root?.presentableUrl ?: root, true).also { group.add(it) }
+            for (entry in saved[root].orEmpty()) {
+                val label = if (!entry.enabled) EzCrBundle.msg("projects.paused", entry.displayName()) else entry.displayName()
+                if (onSelect != null) {
+                    menu.add(action(if (entry == selected) "✓ $label" else label) { onSelect(entry) })
+                } else {
+                    val actions = DefaultActionGroup(entry.description(), true)
+                    addProjectActions(actions, project, repo, entry, afterAction)
+                    menu.add(actions)
+                }
+            }
+            val branch = repo?.currentBranchName
+            if (repo != null && branch != null && settings.projectFor(root, branch) == null) {
+                val create = DefaultActionGroup(EzCrBundle.msg("projects.create", branch), true)
+                for (target in git.listAvailableBranchNames(repo)) {
+                    create.add(action(target) {
+                        if (createOrResume(project, repo, branch, target)) {
+                            onSelect?.invoke(settings.projectFor(root, branch))
+                            afterAction()
+                        }
+                    })
+                }
+                menu.add(create)
+            } else if (repo != null && branch == null && saved[root].isNullOrEmpty()) {
                 menu.addSeparator(EzCrBundle.msg("projects.detached"))
-                continue
             }
-            menu.addSeparator(branch)
-            for (target in git.listAvailableBranchNames(repo)) {
-                menu.add(action(target) { createOrResume(project, repo, branch, target) })
-            }
+        }
+        if (onSelect != null && selected != null) {
+            group.addSeparator(selected.displayName())
+            addProjectActions(group, project, repos[selected.repoRoot], selected, afterAction)
         }
         return group
     }
-
 }

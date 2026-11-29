@@ -94,7 +94,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             add(targetBranchField)
             add(JButton(EzCrBundle.msg("projects.title")).apply {
                 addActionListener {
-                    val menu = ReviewProjectUi.baselineMenu(project) {
+                    val menu = ReviewProjectUi.projectMenu(project) {
                         if (targetBranchField.text.trim() == originalTarget) resetBranch()
                     }
                     JBPopupFactory.getInstance().createActionGroupPopup(

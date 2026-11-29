@@ -56,7 +56,7 @@ intellijPlatform {
         changeNotes = """
             <h3>0.2.1</h3>
             <ul>
-                <li>Lock each project's branch pair on creation. Changing its baseline requires confirmation in Saved Projects and preserves the progress for each pair.</li>
+                <li>Select review projects by name and see their fixed development and baseline branches. Deleting a project clears its local review history.</li>
             </ul>
             <h3>0.2.0</h3>
             <ul>

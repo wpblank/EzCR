@@ -18,6 +18,8 @@
    - **纯删除块** (`HunkKind.DELETED`)：行号左侧三角标记（橙色未审 / 绿色已审），点击弹窗可预览被删基线代码并一键标记或打开完整并排 Diff。
 4. **行级 / 块级 / 文件级 / 目录级操作**：支持编辑器单行或多行框选右键与快捷键标记/释放/切换 Review 状态、跨文件跳转下一处/上一处未审改动，以及在 `EzCR` 工具窗口中以平铺列表或目录树视图批量操作。
 
+每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时固定开发分支与基线分支。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。关闭保留进度，删除项目会清除该仓库、该开发分支在所有基线下的本地 Review 记录。
+
 ### 核心设计原则（不可违背）
 - **对本地 Git 状态 100% 零污染**：
   - 所有基线配置与已审记录必须仅保存在 `StoragePathMacros.WORKSPACE_FILE`（本地 IDE 工作区文件）中，绝不写入 `.git/`、索引、提交历史、`git notes` 或工作区文件。
@@ -146,6 +148,9 @@ src/
 
 ## 5. 开发与改动指南
 
+### 开发阶段的兼容性取舍
+当前以最终代码结构和行为为准。除非明确要求保留某个已发布版本的数据或接口，否则直接调整模型、持久化结构和测试，移除失效实现，避免为开发中的旧设计添加迁移、双读写或回退路径。支持范围内的 IntelliJ Platform 版本仍按上文验证。
+
 ### 保持核心逻辑可单测
 - 涉及 Diff 算法、锚点计算、快照统计或目录树建模的逻辑，尽量保留在纯 Kotlin 模块（`diff/`、`model/`、`EzCrFileTreeModel.kt`）中，不引入 IntelliJ Service 或 EDT 依赖，确保 JUnit 4 可毫秒级运行。
 
@@ -161,7 +166,7 @@ src/
 - 如增删 `plugin.xml` 中的 Action ID，请同步更新 `EditorSelectionAndPlatformIntegrationTest.testPluginIdActionsAndServicesAreRegistered`。
 
 ### 新增配置项或持久化状态
-- 持久化字段添加到 `EzCrSettingsService.StateBean` 或 `EzCrReviewStateService` 的 `*Bean` 类中，必须是带默认值的 `var` 属性，确保 IntelliJ XML 序列化向后兼容。
+- 持久化字段添加到 `EzCrSettingsService.StateBean` 或 `EzCrReviewStateService` 的 `*Bean` 类中，必须是带默认值的 `var` 属性，供 IntelliJ XML 序列化器读写。
 - 仅影响 UI 展示、无需重跑 Git Diff 的配置（如 `fileListViewMode`），应提供独立 setter（参考 `setFileListViewMode`），不要走会广播 `onSettingsChanged()` 触发全量刷新的 `updateSettings`。
 
 ### 修改 Git 命令调用 (`EzCrGitService.kt`)

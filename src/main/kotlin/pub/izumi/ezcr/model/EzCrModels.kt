@@ -130,7 +130,8 @@ data class FileReviewSnapshot(
     val deletedFileReviewed: Boolean = false,
     val addedLinesCount: Int = 0,
     val deletedLinesCount: Int = 0,
-    val reviewScopeId: String = ""
+    val reviewScopeId: String = "",
+    val comparisonGeneration: Long = 0
 ) {
     val totalReviewableUnits: Int = when (changeType) {
         FileChangeType.UNCHANGED -> 0
