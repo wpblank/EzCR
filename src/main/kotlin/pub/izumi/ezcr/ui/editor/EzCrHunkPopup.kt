@@ -1,6 +1,5 @@
 package pub.izumi.ezcr.ui.editor
 
-import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorFontType
 import com.intellij.openapi.project.Project
@@ -36,7 +35,6 @@ object EzCrHunkPopup {
 
     fun show(
         project: Project,
-        editor: Editor,
         file: VirtualFile,
         snapshot: FileReviewSnapshot,
         hunk: DiffHunk,
@@ -142,7 +140,7 @@ object EzCrHunkPopup {
         if (reviewedInHunk < totalInHunk) {
             val markBtn = JButton(EzCrBundle.msg("popup.hunk.markBtn")).apply {
                 addActionListener {
-                    service.setHunkReviewed(file, hunk, reviewed = true)
+                    service.setHunkReviewed(file, snapshot, hunk, reviewed = true)
                     popupRef?.cancel()
                 }
             }
@@ -151,7 +149,7 @@ object EzCrHunkPopup {
         if (reviewedInHunk > 0) {
             val releaseBtn = JButton(EzCrBundle.msg("popup.hunk.releaseBtn")).apply {
                 addActionListener {
-                    service.setHunkReviewed(file, hunk, reviewed = false)
+                    service.setHunkReviewed(file, snapshot, hunk, reviewed = false)
                     popupRef?.cancel()
                 }
             }

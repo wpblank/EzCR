@@ -100,9 +100,6 @@ data class DiffHunk(
     val currentLineKeys: Map<Int, LineAnchorKey>,
     val deletionKey: DeletionAnchorKey? = null
 ) {
-    val changedLineCount: Int
-        get() = currentEndLine - currentStartLine
-
     fun touchesSelectedRange(selStartLine: Int, selEndLineInclusive: Int): Boolean {
         return if (kind == HunkKind.DELETED) {
             // A pure deletion anchored at currentStartLine is included if the user selects
@@ -132,7 +129,8 @@ data class FileReviewSnapshot(
     val deletedHunkReviewed: Map<String, Boolean>,
     val deletedFileReviewed: Boolean = false,
     val addedLinesCount: Int = 0,
-    val deletedLinesCount: Int = 0
+    val deletedLinesCount: Int = 0,
+    val reviewScopeId: String = ""
 ) {
     val totalReviewableUnits: Int = when (changeType) {
         FileChangeType.UNCHANGED -> 0
@@ -155,9 +153,6 @@ data class FileReviewSnapshot(
 
     val isFullyReviewed: Boolean
         get() = totalReviewableUnits > 0 && unreviewedUnits == 0
-
-    val progressPercent: Int
-        get() = if (totalReviewableUnits == 0) 100 else ((reviewedUnits * 100.0) / totalReviewableUnits).toInt()
 
     fun stateForLine(line: Int): LineDiffState = lineStates[line] ?: LineDiffState.BASELINE
 
@@ -220,11 +215,13 @@ data class ProjectReviewSummary(
     val baselineValid: Boolean = true,
     val resolvedTargetBranch: String,
     val baseCommitShort: String,
-    val files: List<FileReviewSnapshot>
+    val files: List<FileReviewSnapshot>,
+    val projectLabel: String = resolvedTargetBranch,
+    val unresolvedProjects: List<String> = emptyList(),
+    val inactiveHint: String = ""
 ) {
     val totalFiles: Int = files.size
     val reviewedFiles: Int = files.count { it.isFullyReviewed }
-    val unreviewedFiles: Int = (totalFiles - reviewedFiles).coerceAtLeast(0)
     val totalUnits: Int = files.sumOf { it.totalReviewableUnits }
     val reviewedUnits: Int = files.sumOf { it.reviewedUnits }
     val unreviewedUnits: Int = (totalUnits - reviewedUnits).coerceAtLeast(0)

@@ -15,12 +15,8 @@ import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.SimpleToolWindowPanel
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.wm.ToolWindow
-import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.JBColor
@@ -33,7 +29,6 @@ import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.ui.content.ContentFactory
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
 import pub.izumi.ezcr.git.EzCrGitService
@@ -43,8 +38,10 @@ import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
+import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import java.awt.BorderLayout
@@ -73,16 +70,6 @@ import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
 import javax.swing.tree.TreeSelectionModel
-
-class EzCrToolWindowFactory : ToolWindowFactory, DumbAware {
-    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        EzCrProjectService.getInstance(project).initializeIfNeeded()
-        val panel = EzCrToolWindowPanel(project)
-        val content = ContentFactory.getInstance().createContent(panel, "", false)
-        Disposer.register(content, panel)
-        toolWindow.contentManager.addContent(content)
-    }
-}
 
 class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(true, true), Disposable {
 
@@ -210,7 +197,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrSettingsService.getInstance(project).hasActiveBaseline
+                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
             }
 
             override fun actionPerformed(e: AnActionEvent) {
@@ -246,7 +233,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrSettingsService.getInstance(project).hasActiveBaseline
+                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
             }
 
             override fun actionPerformed(e: AnActionEvent) {
@@ -368,16 +355,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                val summary = EzCrProjectService.getInstance(project).getLatestSummary()
-                val res = Messages.showYesNoDialog(
-                    project,
-                    EzCrBundle.msg("tw.clearAll.confirm.msg", summary.resolvedTargetBranch),
-                    EzCrBundle.msg("tw.clearAll.confirm.title"),
-                    Messages.getQuestionIcon()
-                )
-                if (res == Messages.YES) {
-                    EzCrProjectService.getInstance(project).clearAllCurrentScopeReviews()
-                }
+                chooseActiveProject()?.let { ReviewProjectUi.confirmReset(project, it) }
             }
         })
 
@@ -388,11 +366,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = EzCrSettingsService.getInstance(project).hasActiveBaseline
+                e.presentation.isEnabled = EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                EzCrProjectService.getInstance(project).closeActiveBaseline()
+                chooseActiveProject()?.let { EzCrProjectService.getInstance(project).closeProject(it) }
             }
         })
 
@@ -649,35 +627,13 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         popupMenu.component.show(comp, x, y)
     }
 
+    private fun chooseActiveProject(): ReviewProject? {
+        val repos = EzCrGitService.getInstance(project).getRepositories().filter { ReviewProjectUi.active(project, it) != null }
+        return ReviewProjectUi.chooseRepository(project, repos)?.let { ReviewProjectUi.active(project, it) }
+    }
+
     private fun showBranchChooserPopup(anchor: JComponent) {
-        val gitService = EzCrGitService.getInstance(project)
-        val repo = gitService.getRepositories().firstOrNull() ?: return
-        val branches = gitService.listAvailableBranchNames(repo)
-        if (branches.isEmpty()) return
-
-        val group = DefaultActionGroup()
-        val settingsService = EzCrSettingsService.getInstance(project)
-        val currentTarget = settingsService.currentState.targetBranch
-
-        if (settingsService.hasActiveBaseline) {
-            val activeLabel = settingsService.currentState.targetDisplayLabel.ifBlank { currentTarget }
-            group.add(object : AnAction(EzCrBundle.msg("git.clearBaseline", activeLabel)) {
-                override fun actionPerformed(e: AnActionEvent) {
-                    EzCrProjectService.getInstance(project).closeActiveBaseline()
-                }
-            })
-            group.addSeparator()
-        }
-
-        for (branchName in branches) {
-            val label = if (branchName == currentTarget) "✓ $branchName" else branchName
-            group.add(object : AnAction(label) {
-                override fun actionPerformed(e: AnActionEvent) {
-                    EzCrProjectService.getInstance(project).activateBaseline(branchName, branchName)
-                }
-            })
-        }
-
+        val group = ReviewProjectUi.baselineMenu(project)
         val popup = JBPopupFactory.getInstance().createActionGroupPopup(
             EzCrBundle.msg("tw.switchBranch"),
             group,
@@ -717,16 +673,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     ) {
         val service = EzCrProjectService.getInstance(project)
         val summary = service.getLatestSummary()
-        val settings = EzCrSettingsService.getInstance(project).currentState
         renderRefreshProgress()
+        branchButton.toolTipText = null
 
-        if (settings.targetBranch != lastBaselineBranch) {
+        if (summary.projectLabel != lastBaselineBranch) {
             collapsedDirKeys.clear()
-            lastBaselineBranch = settings.targetBranch
+            lastBaselineBranch = summary.projectLabel
         }
 
-        if (settings.targetBranch.isNotBlank() && !service.isComparisonCurrent()) {
-            branchButton.text = "${settings.targetDisplayLabel.ifBlank { settings.targetBranch }} ▾"
+        if (!service.isComparisonCurrent()) {
+            branchButton.text = EzCrBundle.msg("tw.selectBranchBtn")
             branchButton.isEnabled = true
             summaryLabel.text = ""
             progressBar.isVisible = false
@@ -748,7 +704,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         if (!summary.hasActiveBaseline) {
             branchButton.text = EzCrBundle.msg("tw.selectBranchBtn")
-            summaryLabel.text = EzCrBundle.msg("tw.summary.noBaseline")
+            summaryLabel.text = summary.inactiveHint.ifEmpty { EzCrBundle.msg("tw.summary.noBaseline") }
             summaryLabel.foreground = JBColor.GRAY
             progressBar.isVisible = false
             clearViews(EzCrBundle.msg("tw.empty.noBaseline"))
@@ -756,10 +712,12 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
 
         val shortShaSuffix = if (summary.baseCommitShort.isNotEmpty()) " (${summary.baseCommitShort})" else ""
-        branchButton.text = "${summary.resolvedTargetBranch}$shortShaSuffix ▾"
+        branchButton.text = "${summary.projectLabel}$shortShaSuffix ▾"
 
+        val missing = summary.unresolvedProjects.joinToString()
+        branchButton.toolTipText = if (missing.isEmpty()) null else EzCrBundle.msg("projects.unresolved", missing)
         if (!summary.baselineValid) {
-            summaryLabel.text = EzCrBundle.msg("tw.summary.invalidBaseline", summary.resolvedTargetBranch)
+            summaryLabel.text = EzCrBundle.msg("projects.unresolved", missing)
             summaryLabel.foreground = EzCrColors.BADGE_DELETED_FG
             progressBar.isVisible = false
             clearViews("")
@@ -767,10 +725,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
 
         if (summary.totalFiles == 0) {
-            summaryLabel.text = EzCrBundle.msg("tw.summary.clean", summary.resolvedTargetBranch)
+            summaryLabel.text = if (missing.isEmpty()) EzCrBundle.msg("tw.summary.clean", summary.resolvedTargetBranch)
+                else EzCrBundle.msg("projects.unresolved", missing)
             summaryLabel.foreground = JBColor.foreground()
             progressBar.isVisible = false
-            clearViews(EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch))
+            clearViews(if (missing.isEmpty()) EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch) else "")
             return
         }
 
@@ -796,6 +755,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             )
             summaryLabel.foreground = JBColor.foreground()
         }
+
+        if (missing.isNotEmpty()) summaryLabel.text += " · ${EzCrBundle.msg("projects.unresolved", missing)}"
 
         val visibleFiles = if (filterUnreviewedOnly) {
             summary.files.filter { !it.isFullyReviewed }

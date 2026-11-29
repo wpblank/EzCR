@@ -3,16 +3,21 @@ package pub.izumi.ezcr.integration
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.util.xmlb.XmlSerializer
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsDirectoryMapping
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -22,6 +27,7 @@ import git4idea.GitVcs
 import git4idea.GitReference
 import git4idea.actions.branch.GitBranchActionsDataKeys
 import git4idea.repo.GitRepositoryManager
+import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileListViewMode
@@ -30,6 +36,7 @@ import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
 import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
 import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
@@ -69,11 +76,67 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         val settings = EzCrSettingsService.getInstance(project)
         assertNotNull(settings)
         // Fresh project must NOT assume master; no baseline is active until user selects one in Git History
-        assertFalse(settings.hasActiveBaseline)
+        assertTrue(settings.currentState.reviewProjects.isEmpty())
         assertEquals("", settings.currentState.targetBranch)
 
         assertNotNull(EzCrReviewStateService.getInstance(project))
         assertNotNull(EzCrProjectService.getInstance(project))
+    }
+
+    fun testLegacyBaselineAndNamedProjectsSurviveWorkspaceSerialization() {
+        val settings = EzCrSettingsService.getInstance(project)
+        val progress = EzCrReviewStateService.getInstance(project)
+        try {
+            val root = "/repo"
+            val oldScope = progress.buildScopeId(root, "feature/old", "origin/release")
+            progress.updateKeys(oldScope, "a.txt", "hash", lineKeysToAdd = listOf("key"))
+            settings.loadState(EzCrSettingsService.StateBean().apply {
+                targetBranch = "origin/release"
+                targetDisplayLabel = "Release"
+            })
+            settings.migrateLegacy(emptyMap())
+            assertEquals("origin/release", settings.currentState.targetBranch)
+            settings.migrateLegacy(mapOf(root to "feature/live", "/other" to null))
+            val active = settings.projectFor(root, "feature/live")!!
+            assertEquals("默认项目", active.displayName())
+            assertEquals("Release", active.baselineLabel())
+            assertEquals("feature/old", settings.projectFor(root, "feature/old")!!.name)
+            assertEquals(setOf("key"), progress.getFileRecord(oldScope, "a.txt").reviewedLineKeys)
+            assertNull(settings.projectFor("/other", null))
+            settings.migrateLegacy(mapOf("/other" to "feature/live"))
+            assertEquals("", settings.projectFor("/other", "feature/live")!!.name)
+            assertNull(settings.projectFor(root, "feature/new"))
+            assertFalse(settings.createOrResumeProject(root, "feature/new", "main"))
+            assertFalse(settings.createOrResumeProject(root, "feature/new", "main", "  "))
+            assertFalse(settings.createOrResumeProject(root, "feature/new", "main", "Feature/Old"))
+            assertTrue(settings.createOrResumeProject(root, "feature/new", "main", "Payments"))
+            assertFalse(settings.renameProject(active, "payments"))
+            assertTrue(settings.renameProject(active, "Orders"))
+            assertFalse(settings.createOrResumeProject(root, "feature/live", "other-base"))
+            assertFalse(settings.changeBaseline(active, "other-base")) // Project was renamed after the menu opened.
+            val orders = settings.projectFor(root, "feature/live")!!
+            assertTrue(settings.changeBaseline(orders, "other-base"))
+            assertFalse(settings.changeBaseline(orders, "stale-choice"))
+            val payments = settings.projectFor(root, "feature/new")!!
+            settings.closeProject(payments)
+            assertFalse(settings.createOrResumeProject(root, "feature/new", "other-base"))
+            assertFalse(settings.changeBaseline(payments, "other-base"))
+            assertTrue(settings.changeBaseline(settings.projectFor(root, "feature/new")!!, "payments-release"))
+            assertFalse(settings.projectFor(root, "feature/new")!!.enabled)
+            val before = settings.currentState.reviewProjects
+            val xml = XmlSerializer.serialize(settings.currentState)
+            settings.loadState(XmlSerializer.deserialize(xml, EzCrSettingsService.StateBean::class.java))
+            settings.migrateLegacy(mapOf(root to "feature/unbound"))
+            assertEquals(before, settings.currentState.reviewProjects)
+            assertEquals("Orders", settings.projectFor(root, "feature/live")!!.name)
+            assertEquals("other-base", settings.projectFor(root, "feature/live")!!.targetBranch)
+            assertFalse(settings.projectFor(root, "feature/new")!!.enabled)
+            assertEquals("origin/release", settings.projectFor("/other", "feature/live")!!.targetBranch)
+            assertNull(settings.projectFor(root, "feature/unbound"))
+        } finally {
+            settings.loadState(EzCrSettingsService.StateBean())
+            progress.loadState(EzCrReviewStateService.RootState())
+        }
     }
 
     fun testEditorSelectionHelperHandlesSingleLineMultiLineAndColumnZeroTrailingLine() {
@@ -231,7 +294,6 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val editor = fileEditor.editor
 
             val coordinator = EzCrProjectService.getInstance(project)
-            EzCrSettingsService.getInstance(project).clearBaseline()
             coordinator.initializeIfNeeded()
             EzCrEditorHighlighterManager.getInstance(project).install()
             val updates = mutableListOf<BaselineRefreshProgress?>()
@@ -257,7 +319,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 setBaselineAction, singleRefContext, null, ActionPlaces.VCS_LOG_BRANCHES_PLACE,
                 com.intellij.openapi.actionSystem.ActionUiKind.NONE, null
             )
-            setBaselineAction.update(singleRefEvent)
+            ActionUtil.performDumbAwareUpdate(setBaselineAction, singleRefEvent, false)
             assertTrue(singleRefEvent.presentation.isEnabledAndVisible)
             assertTrue(singleRefEvent.presentation.text.orEmpty().contains("origin/release-v2"))
             val dataContext = SimpleDataContext.builder()
@@ -272,7 +334,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 com.intellij.openapi.actionSystem.ActionUiKind.NONE,
                 null
             )
-            setBaselineAction.actionPerformed(actionEvent)
+            ActionUtil.performActionDumbAwareWithCallbacks(setBaselineAction, actionEvent)
 
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()
@@ -416,6 +478,142 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_REVIEWED, snap2.stateForLine(2))
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, snap2.stateForLine(3))
 
+            // Two branches with identical commits, paths and target refs must still have separate marks.
+            val settings = EzCrSettingsService.getInstance(project)
+            val original = ReviewProjectUi.active(project, gitRepo)!!
+            assertEquals("默认项目", original.displayName())
+            assertTrue(coordinator.getLatestSummary().projectLabel.contains("feat/vip-discount"))
+            fun checkout(vararg args: String) {
+                runGit(repoDir, "checkout", *args)
+                ApplicationManager.getApplication().executeOnPooledThread { gitRepo.update() }.get()
+            }
+            fun awaitProject(label: String?) {
+                PlatformTestUtil.waitWithEventsDispatching("Project did not follow checkout: $label", {
+                    val current = coordinator.getLatestSummary()
+                    coordinator.isComparisonCurrent() && if (label == null) !current.hasActiveBaseline
+                    else current.hasActiveBaseline && current.projectLabel.contains(label)
+                }, 30)
+            }
+            checkout("-b", "feat/payments")
+            awaitProject(null)
+            assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
+            val oldInput = TestDialogManager.setTestInputDialog { null }
+            try {
+                ActionUtil.performActionDumbAwareWithCallbacks(setBaselineAction, actionEvent)
+                assertNull(settings.projectFor(repoVf.path, "feat/payments"))
+                TestDialogManager.setTestInputDialog { "  支付改造  " }
+                ActionUtil.performActionDumbAwareWithCallbacks(setBaselineAction, actionEvent)
+            } finally {
+                TestDialogManager.setTestInputDialog(oldInput)
+            }
+            awaitProject("支付改造")
+            val savedProject = settings.projectFor(repoVf.path, "feat/payments")!!
+            assertEquals("支付改造", savedProject.name)
+            assertTrue(settings.renameProject(savedProject, "支付改造 v2"))
+            assertTrue("Renaming must keep the published comparison", coordinator.isComparisonCurrent())
+            awaitProject("支付改造 v2")
+            assertEquals(LineDiffState.CHANGED_UNREVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(2))
+            coordinator.setSnapshotsReviewed(listOf(snap2), true)
+            coordinator.setLinesReviewed(orderVf, setOf(3), true)
+            coordinator.refreshSynchronouslyForTest()
+            val payments = coordinator.getSnapshotForVirtualFile(orderVf)!!
+            assertEquals(LineDiffState.CHANGED_UNREVIEWED, payments.stateForLine(2))
+            assertEquals(LineDiffState.CHANGED_REVIEWED, payments.stateForLine(3))
+
+            // An ordinary action cannot rebind a saved project, even if invoked from an old menu.
+            val bound = ReviewProjectUi.active(project, gitRepo)!!
+            assertFalse(ReviewProjectUi.createOrResume(project, gitRepo, bound.localBranch, original.localBranch))
+            ActionUtil.performDumbAwareUpdate(setBaselineAction, actionEvent, false)
+            assertFalse(actionEvent.presentation.isEnabled)
+            // Selecting the active ref must not reset marks, even if triggered from a stale menu.
+            ActionUtil.performActionDumbAwareWithCallbacks(setBaselineAction, actionEvent)
+            assertEquals(bound, ReviewProjectUi.active(project, gitRepo))
+            assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+
+            fun changeAction(target: String): AnAction {
+                val menu = ReviewProjectUi.baselineMenu(project)
+                fun subgroup(group: DefaultActionGroup, text: String) = group.getChildren(null)
+                    .filterIsInstance<DefaultActionGroup>().single { it.templatePresentation.text == text }
+                assertFalse(menu.getChildren(null).any { it.templatePresentation.text == target })
+                val saved = subgroup(menu, EzCrBundle.msg("projects.saved"))
+                val current = subgroup(saved, "✓ ${ReviewProjectUi.active(project, gitRepo)!!.description()}")
+                return subgroup(current, EzCrBundle.msg("projects.changeMenu")).getChildren(null)
+                    .single { it.templatePresentation.text == target }
+            }
+            val change = changeAction(original.localBranch)
+            val oldDialog = TestDialogManager.setTestDialog { message ->
+                assertTrue(message.contains(bound.name))
+                assertTrue(message.contains(bound.localBranch))
+                assertTrue(message.contains(bound.targetBranch))
+                assertTrue(message.contains(original.localBranch))
+                1 // Cancel
+            }
+            try {
+                ActionUtil.performActionDumbAwareWithCallbacks(change, actionEvent)
+                assertEquals(bound, ReviewProjectUi.active(project, gitRepo))
+                assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+                TestDialogManager.setTestDialog { 0 } // Change Baseline
+                ActionUtil.performActionDumbAwareWithCallbacks(change, actionEvent)
+                awaitProject("→ ${original.localBranch}")
+                val newSnapshot = coordinator.getSnapshotForVirtualFile(orderVf)!!
+                assertEquals(LineDiffState.BASELINE, newSnapshot.stateForLine(2))
+                assertEquals(LineDiffState.CHANGED_UNREVIEWED, newSnapshot.stateForLine(3))
+
+                // An upstream ref can disappear after a legitimate change. Recovery uses the same explicit path.
+                runGit(repoDir, "branch", "temporary-release", original.localBranch)
+                ApplicationManager.getApplication().executeOnPooledThread { gitRepo.update() }.get()
+                ActionUtil.performActionDumbAwareWithCallbacks(changeAction("temporary-release"), actionEvent)
+                awaitProject("→ temporary-release")
+                runGit(repoDir, "branch", "-d", "temporary-release")
+                ApplicationManager.getApplication().executeOnPooledThread { gitRepo.update() }.get()
+                coordinator.refreshSynchronouslyForTest()
+                assertFalse(coordinator.getLatestSummary().baselineValid)
+                assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
+                ActionUtil.performActionDumbAwareWithCallbacks(changeAction(original.targetBranch), actionEvent)
+                awaitProject("→ ${original.targetBranch}")
+                assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+
+                // A baseline previously entered as a full Git ref must return to the original scope.
+                checkout("-b", "feat/full-ref")
+                awaitProject(null)
+                val fullRef = "refs/remotes/${original.targetBranch}"
+                assertTrue(settings.createOrResumeProject(repoVf.path, "feat/full-ref", fullRef, "Full refs"))
+                awaitProject("→ $fullRef")
+                coordinator.setLinesReviewed(orderVf, setOf(3), true)
+                coordinator.refreshSynchronouslyForTest()
+                ActionUtil.performActionDumbAwareWithCallbacks(changeAction("refs/heads/${original.localBranch}"), actionEvent)
+                awaitProject("→ refs/heads/${original.localBranch}")
+                ActionUtil.performActionDumbAwareWithCallbacks(changeAction(fullRef), actionEvent)
+                awaitProject("→ $fullRef")
+                assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+            } finally {
+                TestDialogManager.setTestDialog(oldDialog)
+            }
+
+            checkout("--detach", "HEAD")
+            awaitProject(null)
+            assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
+            checkout(original.localBranch)
+            awaitProject("默认项目")
+            val restored = coordinator.getSnapshotForVirtualFile(orderVf)!!
+            assertEquals(LineDiffState.CHANGED_REVIEWED, restored.stateForLine(2))
+            assertEquals(LineDiffState.CHANGED_UNREVIEWED, restored.stateForLine(3))
+
+            checkout("feat/payments")
+            awaitProject("支付改造")
+            assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+            coordinator.closeProject(ReviewProjectUi.active(project, gitRepo)!!)
+            awaitProject(null)
+            checkout(original.localBranch)
+            awaitProject("默认项目")
+            checkout("feat/payments")
+            awaitProject(null)
+            assertTrue(ReviewProjectUi.createOrResume(project, gitRepo, "feat/payments", original.targetBranch))
+            awaitProject("支付改造")
+            assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
+            checkout(original.localBranch)
+            awaitProject("默认项目")
+
             // A single-file refresh also removes a cached snapshot after the ignore rules change.
             val localExclude = File(repoDir, ".git/info/exclude")
             val originalExclude = localExclude.readBytes()
@@ -452,7 +650,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, updatedOrder.stateForLine(4))
 
             // Closing the baseline exits review highlighting.
-            coordinator.closeActiveBaseline()
+            coordinator.closeProject(ReviewProjectUi.active(project, gitRepo)!!)
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()
             }.get()
@@ -465,8 +663,8 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val gitStatusAfter = runGit(repoDir, "status", "--porcelain=v1")
             assertEquals(gitStatusBefore, gitStatusAfter)
         } finally {
-            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = false }
-            EzCrSettingsService.getInstance(project).clearBaseline()
+            EzCrSettingsService.getInstance(project).loadState(EzCrSettingsService.StateBean())
+            EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
             FileEditorManager.getInstance(project).allEditors.forEach { ed ->
                 ed.file?.let { FileEditorManager.getInstance(project).closeFile(it) }
             }

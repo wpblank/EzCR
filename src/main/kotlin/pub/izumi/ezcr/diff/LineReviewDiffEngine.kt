@@ -158,7 +158,8 @@ object LineReviewDiffEngine {
         reviewedLineKeys: Set<String>,
         reviewedDeletionKeys: Set<String>,
         deletedFileReviewed: Boolean = false,
-        ignoreTrimWhitespace: Boolean = false
+        ignoreTrimWhitespace: Boolean = false,
+        reviewScopeId: String = ""
     ): FileReviewSnapshot {
         val baseHash = if (baseText == null) "ABSENT" else sha256Short(normalizeNewlines(baseText))
 
@@ -169,6 +170,7 @@ object LineReviewDiffEngine {
                 relativePath = relativePath,
                 oldRelativePath = oldRelativePath,
                 changeType = FileChangeType.DELETED,
+                reviewScopeId = reviewScopeId,
                 targetBranch = targetBranch,
                 baseRevision = baseRevision,
                 baseBlobHash = baseHash,
@@ -188,6 +190,7 @@ object LineReviewDiffEngine {
                 relativePath = relativePath,
                 oldRelativePath = oldRelativePath,
                 changeType = FileChangeType.UNCHANGED,
+                reviewScopeId = reviewScopeId,
                 targetBranch = targetBranch,
                 baseRevision = baseRevision,
                 baseBlobHash = baseHash,
@@ -237,6 +240,7 @@ object LineReviewDiffEngine {
             relativePath = relativePath,
             oldRelativePath = oldRelativePath,
             changeType = effectiveChangeType,
+            reviewScopeId = reviewScopeId,
             targetBranch = targetBranch,
             baseRevision = baseRevision,
             baseBlobHash = baseHash,

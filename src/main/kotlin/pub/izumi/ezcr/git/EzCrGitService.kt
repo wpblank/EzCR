@@ -38,7 +38,8 @@ class EzCrGitService(private val project: Project) {
         val repository: GitRepository,
         val localBranchOrHead: String,
         val resolvedTargetBranch: String,
-        val baseCommitHash: String
+        val baseCommitHash: String,
+        val configuredTarget: String
     )
 
     data class RawChangedFile(
@@ -80,16 +81,16 @@ class EzCrGitService(private val project: Project) {
         return manager.getRepositoryForFile(file)
     }
 
-    fun listAvailableBranchNames(repo: GitRepository): List<String> {
+    fun listAvailableBranchNames(repo: GitRepository, fullyQualified: Boolean = false): List<String> {
         val names = LinkedHashSet<String>()
         // Remote branches first (sorted cleanly), then local branches
         repo.branches.remoteBranches
-            .map { it.nameForLocalOperations }
+            .map { if (fullyQualified) "refs/remotes/${it.nameForLocalOperations}" else it.nameForLocalOperations }
             .sorted()
             .forEach { names.add(it) }
 
         repo.branches.localBranches
-            .map { it.name }
+            .map { if (fullyQualified) "refs/heads/${it.name}" else it.name }
             .sorted()
             .forEach { names.add(it) }
 
@@ -108,7 +109,7 @@ class EzCrGitService(private val project: Project) {
         val trimmed = configuredTarget.trim()
         if (trimmed.isEmpty()) return null
 
-        val localBranch = repo.currentBranchName ?: "DETACHED"
+        val localBranch = repo.currentBranchName ?: return null
 
         val tipSha = if (trimmed.startsWith("refs/heads/") || trimmed.startsWith("refs/remotes/")) {
             readBranchTip(repo.root, trimmed)
@@ -122,7 +123,8 @@ class EzCrGitService(private val project: Project) {
             repository = repo,
             localBranchOrHead = localBranch,
             resolvedTargetBranch = effectiveLabel,
-            baseCommitHash = tipSha
+            baseCommitHash = tipSha,
+            configuredTarget = trimmed
         )
     }
 

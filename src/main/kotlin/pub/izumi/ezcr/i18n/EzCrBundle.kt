@@ -26,6 +26,9 @@ object EzCrBundle {
         return if (params.isEmpty()) pattern else MessageFormat.format(pattern, *params)
     }
 
+    fun isDefaultProjectName(name: String): Boolean =
+        listOf(ZH_MESSAGES, EN_MESSAGES).any { name.equals(it["projects.default"], ignoreCase = true) }
+
     private val ZH_MESSAGES: Map<String, String> = mapOf(
         // General
         "plugin.name" to "EzCR 代码 Review",
@@ -37,12 +40,37 @@ object EzCrBundle {
         "lang.auto" to "跟随 IDE 语言",
 
         // Git History & Branch Baseline Creation Actions
+        "projects.title" to "管理 Review 项目",
+        "projects.locked" to "开发分支 {0} 已绑定基线 {1}。如需更改，请打开「已保存的项目」。",
+        "projects.boundBaseline" to "EzCR：项目已绑定基线 {0}",
+        "projects.changeMenu" to "更改基线…",
+        "projects.changeTitle" to "更改项目基线",
+        "projects.changeButton" to "更改基线",
+        "projects.changeConfirm" to "项目：{0}\n开发分支：{1}\n原基线：{2}\n新基线：{3}\n\n旧基线的已审标记会保留。新基线使用它自己的进度，首次使用时从未审开始。换回原基线可继续原来的 Review。",
+        "projects.saved" to "已保存的项目",
+        "projects.unbound" to "开发分支 {0} 尚未绑定项目，选择基线即可创建。",
+        "projects.closed" to "「{0}」的基线已关闭。可在「已保存的项目」中恢复。",
+        "projects.detachedHint" to "当前检出的是提交。切回本地开发分支后可继续 Review。",
+        "projects.default" to "默认项目",
+        "projects.rename" to "重命名项目…",
+        "projects.resume" to "恢复此基线",
+        "projects.paused" to "{0}（已关闭）",
+        "projects.count" to "{0} 个 Review 项目",
+        "projects.namePrompt" to "为开发分支 {0} 输入项目名称。基线分支为 {1}。",
+        "projects.duplicate" to "此仓库已有同名项目",
+        "projects.changed" to "开发分支或项目已变更，请重新选择基线。",
+        "projects.detached" to "请先检出本地开发分支",
+        "projects.chooseRepo" to "请选择要操作的 Git 仓库",
+        "projects.notSaved" to "基线变更尚未保存。",
+        "projects.unresolved" to "基线无法解析 · {0}",
         "git.setBranchBaseline" to "EzCR: 以分支 ''{0}'' 创建 Review 基线",
-        "git.setBranchBaseline.active" to "✓ EzCR: 当前基线为 ''{0}'' (点击重置此基线进度)",
+        "git.setBranchBaseline.description" to "以分支 ''{0}'' 创建 Review 基线",
+        "git.setBranchBaseline.active" to "✓ EzCR: 当前基线为 ''{0}''",
         "git.clearBaseline" to "EzCR: 关闭当前 Review 基线 ({0})",
         "git.clearBaseline.short" to "关闭当前基线",
-        "git.resetBaseline.confirm.title" to "重置当前基线 Review 进度",
-        "git.resetBaseline.confirm.msg" to "分支 ''{0}'' 当前已是激活的 Review 基线。\n是否清空针对该基线已标记的 Review 记录并重新开始？",
+        "diff.title" to "EzCR 差异：{0}（{1}）",
+        "diff.local" to "本地（{0}）",
+        "diff.deletedLocally" to "本地已删除",
 
         // Line & File States
         "state.baseline" to "基线代码 (无改动)",
@@ -90,7 +118,7 @@ object EzCrBundle {
         // Tool Window
         "tw.targetLabel" to "当前基线:",
         "tw.selectBranchBtn" to "选择分支创建基线 ▾",
-        "tw.switchBranch" to "选择或切换 Review 基线分支",
+        "tw.switchBranch" to "管理 Review 项目与基线",
         "tw.fetchRemote" to "Git Fetch 更新远端分支",
         "tw.fetchRunning" to "正在执行 Git Fetch 更新远端分支...",
         "tw.fetchDone" to "远端分支已更新，Review 基线对比已刷新",
@@ -138,7 +166,7 @@ object EzCrBundle {
         "status.allReviewed" to "EzCR: {0} ✓ 全部已审 ({1})",
         "status.pending" to "EzCR: {0} · 待审 {1} 行",
         "status.tooltip.noBaseline" to "尚未创建 EzCR Review 基线\n可在 Git 历史 (Git Log) 右键任意分支创建基线，或点击此处选择分支",
-        "status.tooltip" to "当前 Review 基线: {0}\nReview 进度: {1} / {2} 行改动已确认\n点击快速切换/关闭基线或打开面板",
+        "status.tooltip" to "当前 Review 基线: {0}\nReview 进度: {1} / {2} 行改动已确认\n点击管理项目、关闭基线或打开面板",
         "projectView.reviewed" to "✓ 已Review",
         "projectView.unreviewed" to "待Review:{0}",
 
@@ -152,8 +180,8 @@ object EzCrBundle {
         // Settings UI
         "settings.displayName" to "EzCR Code Review",
         "settings.section.git" to "Review 基线与对比策略",
-        "settings.targetBranch" to "基线分支 (留空表示未开启基线):",
-        "settings.targetBranch.hint" to "在 Git 历史中右键分支，或在 EzCR 面板选择分支，即可对比该分支的最新提交。",
+        "settings.targetBranch" to "项目基线分支",
+        "settings.targetBranch.hint" to "创建项目时选择基线。已有项目请在「管理 Review 项目」中更改基线或关闭对比。",
         "settings.includeUntracked" to "在基线对比中包含未跟踪文件",
         "settings.ignoreWhitespace" to "忽略行首尾空白字符差异 (Ignore Trimming Whitespace)",
         "settings.section.ui" to "界面与编辑器高亮设置",
@@ -184,12 +212,37 @@ object EzCrBundle {
         "lang.auto" to "Follow IDE Locale",
 
         // Git History & Branch Baseline Creation Actions
+        "projects.title" to "Manage Review Projects",
+        "projects.locked" to "Development branch {0} is bound to {1}. To change its baseline, open Saved Projects.",
+        "projects.boundBaseline" to "EzCR: Project is bound to {0}",
+        "projects.changeMenu" to "Change Baseline…",
+        "projects.changeTitle" to "Change Project Baseline",
+        "projects.changeButton" to "Change Baseline",
+        "projects.changeConfirm" to "Project: {0}\nDevelopment branch: {1}\nCurrent baseline: {2}\nNew baseline: {3}\n\nReview marks for the current baseline are kept. The new baseline uses its own progress and starts unreviewed on first use. Switching back restores the original progress.",
+        "projects.saved" to "Saved Projects",
+        "projects.unbound" to "Choose a baseline to create a project for development branch {0}.",
+        "projects.closed" to "The baseline for {0} is closed. Resume it under Saved Projects.",
+        "projects.detachedHint" to "A commit is checked out. Switch to a local development branch to continue reviewing.",
+        "projects.default" to "Default Project",
+        "projects.rename" to "Rename Project…",
+        "projects.resume" to "Resume This Baseline",
+        "projects.paused" to "{0} (closed)",
+        "projects.count" to "{0} review projects",
+        "projects.namePrompt" to "Name the project for development branch {0}. Its baseline is {1}.",
+        "projects.duplicate" to "A project in this repository already uses this name",
+        "projects.changed" to "The development branch or project changed. Select the baseline again.",
+        "projects.detached" to "Check out a local development branch first",
+        "projects.chooseRepo" to "Choose a Git repository",
+        "projects.notSaved" to "The baseline change has not been saved.",
+        "projects.unresolved" to "Unresolved baseline · {0}",
         "git.setBranchBaseline" to "EzCR: Create Review Baseline from Branch ''{0}''",
-        "git.setBranchBaseline.active" to "✓ EzCR: Active Baseline ''{0}'' (Click to Reset Progress)",
+        "git.setBranchBaseline.description" to "Create a review baseline from branch ''{0}''",
+        "git.setBranchBaseline.active" to "✓ EzCR: Active Baseline ''{0}''",
         "git.clearBaseline" to "EzCR: Close Current Review Baseline ({0})",
         "git.clearBaseline.short" to "Close Active Baseline",
-        "git.resetBaseline.confirm.title" to "Reset Baseline Review Progress",
-        "git.resetBaseline.confirm.msg" to "''{0}'' is already your active Review Baseline.\nClear all Reviewed marks for this baseline and start fresh?",
+        "diff.title" to "EzCR diff: {0} ({1})",
+        "diff.local" to "Local ({0})",
+        "diff.deletedLocally" to "Deleted locally",
 
         // Line & File States
         "state.baseline" to "Baseline Code (Unchanged)",
@@ -237,7 +290,7 @@ object EzCrBundle {
         // Tool Window
         "tw.targetLabel" to "Baseline:",
         "tw.selectBranchBtn" to "Select Branch Baseline ▾",
-        "tw.switchBranch" to "Select or Switch Review Baseline",
+        "tw.switchBranch" to "Manage Review Projects and Baselines",
         "tw.fetchRemote" to "Git Fetch Remote Branches",
         "tw.fetchRunning" to "Running Git Fetch...",
         "tw.fetchDone" to "Remote refs updated and review baseline refreshed",
@@ -285,7 +338,7 @@ object EzCrBundle {
         "status.allReviewed" to "EzCR: {0} ✓ All Reviewed ({1})",
         "status.pending" to "EzCR: {0} · {1} unreviewed",
         "status.tooltip.noBaseline" to "No EzCR Review Baseline created yet.\nRight-click any branch in Git Log or click here to choose a baseline branch.",
-        "status.tooltip" to "Active Baseline: {0}\nProgress: {1} / {2} changed lines reviewed\nClick to switch/close baseline or open EzCR panel",
+        "status.tooltip" to "Active Baseline: {0}\nProgress: {1} / {2} changed lines reviewed\nClick to manage projects, close the baseline or open the EzCR panel",
         "projectView.reviewed" to "✓ Reviewed",
         "projectView.unreviewed" to "Unreviewed:{0}",
 
@@ -299,8 +352,8 @@ object EzCrBundle {
         // Settings UI
         "settings.displayName" to "EzCR Code Review",
         "settings.section.git" to "Review Baseline & Comparison Strategy",
-        "settings.targetBranch" to "Baseline branch (empty = no baseline):",
-        "settings.targetBranch.hint" to "Choose a branch in the EzCR tool window or right-click a branch in Git History to compare against its latest commit.",
+        "settings.targetBranch" to "Project baseline branch",
+        "settings.targetBranch.hint" to "Choose a baseline when creating a project. For an existing project, use Manage Review Projects to change its baseline or close the comparison.",
         "settings.includeUntracked" to "Include untracked files in baseline comparison",
         "settings.ignoreWhitespace" to "Ignore leading/trailing whitespace differences",
         "settings.section.ui" to "Editor Highlighting & UI",

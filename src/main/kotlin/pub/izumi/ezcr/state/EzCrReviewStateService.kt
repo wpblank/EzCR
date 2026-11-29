@@ -62,6 +62,16 @@ class EzCrReviewStateService : PersistentStateComponent<EzCrReviewStateService.R
         return "${repoRootPath.trimEnd('/')}::$localBranch::$targetBranch"
     }
 
+    /** Old versions recorded branch pairs before they supported named projects. */
+    fun reviewedBranchesFor(repoRoot: String, targetBranch: String): List<String> = synchronized(lock) {
+        val prefix = "${repoRoot.trimEnd('/')}::"
+        val suffix = "::$targetBranch"
+        rootState.scopes.mapNotNull { (id, scope) ->
+            if (scope.files.isEmpty() || !id.startsWith(prefix) || !id.endsWith(suffix)) return@mapNotNull null
+            id.removePrefix(prefix).removeSuffix(suffix).takeIf { it.isNotEmpty() && it != "DETACHED" && ':' !in it }
+        }.sorted()
+    }
+
     fun getFileRecord(scopeId: String, relativePath: String): FileReviewRecord = synchronized(lock) {
         val bean = rootState.scopes[scopeId]?.files?.get(relativePath)
             ?: return FileReviewRecord("", false, emptySet(), emptySet())

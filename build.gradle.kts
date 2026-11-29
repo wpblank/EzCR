@@ -54,6 +54,15 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.2.1</h3>
+            <ul>
+                <li>Lock each project's branch pair on creation. Changing its baseline requires confirmation in Saved Projects and preserves the progress for each pair.</li>
+            </ul>
+            <h3>0.2.0</h3>
+            <ul>
+                <li>Save named review projects for each development branch and restore their baselines and review marks on checkout.</li>
+                <li>Manage projects per repository from the EzCR tool window or status bar. Existing workspace comparisons migrate automatically.</li>
+            </ul>
             <h3>0.1.3</h3>
             <ul>
                 <li>Compare the selected branch's latest commit with the working tree, including uncommitted edits.</li>

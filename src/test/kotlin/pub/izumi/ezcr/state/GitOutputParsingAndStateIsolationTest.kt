@@ -109,7 +109,10 @@ class GitOutputParsingAndStateIsolationTest {
             "action.releaseReview.text",
             "tw.summary.progress",
             "status.pending",
-            "settings.isolationNote"
+            "settings.isolationNote",
+            "projects.changeConfirm",
+            "projects.changeMenu",
+            "projects.locked"
         )
 
         EzCrBundle.configuredLanguage = UiLanguage.ZH_CN

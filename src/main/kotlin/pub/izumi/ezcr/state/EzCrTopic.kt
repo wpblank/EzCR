@@ -11,6 +11,7 @@ interface EzCrChangeListener {
     fun onReviewSummaryUpdated() {}
     fun onFileSnapshotUpdated(repoRootPath: String, relativePath: String) {}
     fun onSettingsChanged() {}
+    fun onProjectNamesChanged() {}
 
     companion object {
         @Topic.ProjectLevel

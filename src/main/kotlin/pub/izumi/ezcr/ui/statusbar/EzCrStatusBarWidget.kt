@@ -13,7 +13,7 @@ import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.util.Consumer
-import pub.izumi.ezcr.git.EzCrGitService
+import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
@@ -83,16 +83,17 @@ class EzCrStatusBarWidget(private val project: Project) :
         if (!summary.hasActiveBaseline) {
             return EzCrBundle.msg("status.noBaseline")
         }
+        if (summary.unresolvedProjects.isNotEmpty()) return EzCrBundle.msg("projects.unresolved", summary.unresolvedProjects.joinToString())
         if (!settings.highlightingEnabled) {
-            return EzCrBundle.msg("status.off", summary.resolvedTargetBranch)
+            return EzCrBundle.msg("status.off", summary.projectLabel)
         }
         if (summary.totalUnits == 0) {
-            return EzCrBundle.msg("status.clean", summary.resolvedTargetBranch)
+            return EzCrBundle.msg("status.clean", summary.projectLabel)
         }
         return if (summary.unreviewedUnits == 0) {
-            EzCrBundle.msg("status.allReviewed", summary.resolvedTargetBranch, summary.totalUnits)
+            EzCrBundle.msg("status.allReviewed", summary.projectLabel, summary.totalUnits)
         } else {
-            EzCrBundle.msg("status.pending", summary.resolvedTargetBranch, summary.unreviewedUnits)
+            EzCrBundle.msg("status.pending", summary.projectLabel, summary.unreviewedUnits)
         }
     }
 
@@ -103,11 +104,11 @@ class EzCrStatusBarWidget(private val project: Project) :
         }
         val summary = service.getLatestSummary()
         if (!summary.hasActiveBaseline) {
-            return EzCrBundle.msg("status.tooltip.noBaseline")
+            return summary.inactiveHint.ifEmpty { EzCrBundle.msg("status.tooltip.noBaseline") }
         }
         return EzCrBundle.msg(
             "status.tooltip",
-            summary.resolvedTargetBranch,
+            summary.projectLabel,
             summary.reviewedUnits,
             summary.totalUnits
         )
@@ -117,7 +118,7 @@ class EzCrStatusBarWidget(private val project: Project) :
         val group = DefaultActionGroup()
         val settingsService = EzCrSettingsService.getInstance(project)
 
-        if (settingsService.hasActiveBaseline) {
+        if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(object : AnAction(EzCrBundle.msg("tw.nextUnreviewed")) {
                 override fun actionPerformed(e: AnActionEvent) {
                     EzCrProjectService.getInstance(project).navigateUnreviewed(null, forward = true)
@@ -131,32 +132,13 @@ class EzCrStatusBarWidget(private val project: Project) :
             }
         })
 
-        // Branch baseline selector submenu
-        val gitService = EzCrGitService.getInstance(project)
-        val repo = gitService.getRepositories().firstOrNull()
-        if (repo != null) {
-            val branchSubmenu = DefaultActionGroup(EzCrBundle.msg("tw.switchBranch"), true)
-            val currentTarget = settingsService.currentState.targetBranch
-            for (branch in gitService.listAvailableBranchNames(repo)) {
-                val label = if (branch == currentTarget) "✓ $branch" else branch
-                branchSubmenu.add(object : AnAction(label) {
-                    override fun actionPerformed(e: AnActionEvent) {
-                        EzCrProjectService.getInstance(project).activateBaseline(branch, branch)
-                    }
-                })
-            }
-            group.addSeparator()
-            group.add(branchSubmenu)
-        }
+        val branchSubmenu = ReviewProjectUi.baselineMenu(project)
+        branchSubmenu.templatePresentation.text = EzCrBundle.msg("projects.title")
+        branchSubmenu.isPopup = true
+        group.addSeparator()
+        group.add(branchSubmenu)
 
-        if (settingsService.hasActiveBaseline) {
-            val activeLabel = settingsService.currentState.targetDisplayLabel
-                .ifBlank { settingsService.currentState.targetBranch }
-            group.add(object : AnAction(EzCrBundle.msg("git.clearBaseline", activeLabel)) {
-                override fun actionPerformed(e: AnActionEvent) {
-                    EzCrProjectService.getInstance(project).closeActiveBaseline()
-                }
-            })
+        if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(object : AnAction(EzCrBundle.msg("action.toggleHighlight.text")) {
                 override fun actionPerformed(e: AnActionEvent) {
                     settingsService.updateSettings {

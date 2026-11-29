@@ -1,7 +1,12 @@
 package pub.izumi.ezcr.ui.settings
 
 import com.intellij.ide.DataManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.options.ex.Settings
 import com.intellij.openapi.project.Project
@@ -14,6 +19,10 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import com.intellij.util.ui.JBUI
+import git4idea.repo.GitRepository
+import pub.izumi.ezcr.git.EzCrGitService
+import pub.izumi.ezcr.ui.ReviewProjectUi
+import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.UiLanguage
 import pub.izumi.ezcr.state.EzCrSettingsService
@@ -26,6 +35,8 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 
+private const val KEYMAP_CONFIGURABLE_ID = "preferences.keymap"
+
 /**
  * Settings page under `Settings -> Tools -> EzCR Code Review`.
  */
@@ -35,6 +46,11 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         override fun toString(): String = label
     }
 
+    private var editingRepo: GitRepository? = null
+    private var editingBranch: String? = null
+    private var originalProject: ReviewProject? = null
+    private val originalTarget: String get() = originalProject?.targetBranch.orEmpty()
+    private val branchContext = JBLabel()
     private val targetBranchField = JBTextField(24)
     private val includeUntrackedCheck = JBCheckBox()
     private val ignoreWhitespaceCheck = JBCheckBox()
@@ -74,9 +90,18 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
         val branchRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
             isOpaque = false
+            add(branchContext)
             add(targetBranchField)
-            add(JButton(EzCrBundle.msg("git.clearBaseline.short")).apply {
-                addActionListener { targetBranchField.text = "" }
+            add(JButton(EzCrBundle.msg("projects.title")).apply {
+                addActionListener {
+                    val menu = ReviewProjectUi.baselineMenu(project) {
+                        if (targetBranchField.text.trim() == originalTarget) resetBranch()
+                    }
+                    JBPopupFactory.getInstance().createActionGroupPopup(
+                        EzCrBundle.msg("projects.title"), menu,
+                        DataContext.EMPTY_CONTEXT, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true
+                    ).showUnderneathOf(this)
+                }
             })
         }
 
@@ -99,11 +124,13 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             addActionListener {
                 val dataContext = DataManager.getInstance().getDataContext(this)
                 val allSettings = Settings.KEY.getData(dataContext)
-                val keymapConf = allSettings?.find("preferences.keymap")
+                val keymapConf = allSettings?.find(KEYMAP_CONFIGURABLE_ID)
                 if (allSettings != null && keymapConf != null) {
                     allSettings.select(keymapConf, "EzCR")
                 } else {
-                    ShowSettingsUtil.getInstance().showSettingsDialog(project, "preferences.keymap")
+                    ShowSettingsUtil.getInstance().showSettingsDialog(project, {
+                        it is SearchableConfigurable && it.id == KEYMAP_CONFIGURABLE_ID
+                    }, null)
                 }
             }
         }
@@ -152,7 +179,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     override fun isModified(): Boolean {
         val s = EzCrSettingsService.getInstance(project).currentState
         if (colorsResetRequested) return true
-        if (targetBranchField.text.trim() != s.targetBranch) return true
+        if (targetBranchField.text.trim() != originalTarget) return true
         if ((languageCombo.selectedItem as? LangOption)?.lang != s.language) return true
         if (includeUntrackedCheck.isSelected != s.includeUntrackedFiles) return true
         if (ignoreWhitespaceCheck.isSelected != s.ignoreTrimWhitespace) return true
@@ -177,12 +204,22 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
     override fun apply() {
         val dark = !JBColor.isBright()
-        EzCrSettingsService.getInstance(project).updateSettings { s ->
-            val enteredBranch = targetBranchField.text.trim()
-            if (enteredBranch != s.targetBranch) {
-                s.targetBranch = enteredBranch
-                s.targetDisplayLabel = enteredBranch
+        val settings = EzCrSettingsService.getInstance(project)
+        val target = targetBranchField.text.trim()
+        if (target != originalTarget) {
+            val repo = editingRepo
+            if (repo == null || repo !in EzCrGitService.getInstance(project).getRepositories() ||
+                repo.currentBranchName != editingBranch ||
+                settings.projectFor(repo.root.path, editingBranch) != originalProject) {
+                resetBranch()
+                throw ConfigurationException(EzCrBundle.msg("projects.changed"))
             }
+            if (!ReviewProjectUi.createOrResume(project, repo, editingBranch, target)) {
+                throw ConfigurationException(EzCrBundle.msg("projects.notSaved"))
+            }
+            resetBranch()
+        }
+        settings.updateSettings { s ->
             (languageCombo.selectedItem as? LangOption)?.let { s.language = it.lang }
             s.includeUntrackedFiles = includeUntrackedCheck.isSelected
             s.ignoreTrimWhitespace = ignoreWhitespaceCheck.isSelected
@@ -232,10 +269,29 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         }
     }
 
+    private fun resetBranch() {
+        val git = EzCrGitService.getInstance(project)
+        val repos = git.getRepositories()
+        val repo = repos.singleOrNull() ?: FileEditorManager.getInstance(project).selectedFiles
+            .firstNotNullOfOrNull { git.findRepositoryForFile(it) }
+        editingRepo = repo
+        editingBranch = repo?.currentBranchName
+        originalProject = repo?.let { EzCrSettingsService.getInstance(project).projectFor(it.root.path, editingBranch) }
+        targetBranchField.text = originalTarget
+        targetBranchField.isEnabled = editingBranch != null
+        targetBranchField.isEditable = originalProject == null && editingBranch != null
+        branchContext.text = when {
+            repo == null -> ""
+            editingBranch == null -> EzCrBundle.msg("projects.detached")
+            repos.size == 1 -> editingBranch
+            else -> "${repo.root.presentableUrl} · $editingBranch"
+        }
+    }
+
     override fun reset() {
         colorsResetRequested = false
         val s = EzCrSettingsService.getInstance(project).currentState
-        targetBranchField.text = s.targetBranch
+        resetBranch()
         for (i in 0 until languageCombo.itemCount) {
             if (languageCombo.getItemAt(i).lang == s.language) {
                 languageCombo.selectedIndex = i

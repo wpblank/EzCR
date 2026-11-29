@@ -297,7 +297,7 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
 
         override fun doAction(editor: Editor, e: MouseEvent) {
             e.consume()
-            EzCrHunkPopup.show(project, editor, file, snapshot, hunk, e)
+            EzCrHunkPopup.show(project, file, snapshot, hunk, e)
         }
     }
 }
