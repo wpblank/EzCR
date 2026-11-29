@@ -447,6 +447,11 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, snap0.stateForLine(4))
             assertEquals(LineDiffState.BASELINE, snap0.stateForLine(5))
 
+            editor.caretModel.moveToOffset(0)
+            coordinator.openSnapshotAndJumpToUnreviewed(snap0)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(snap0.unreviewedAnchorLines().first(), editor.caretModel.logicalPosition.line)
+
             // 7. Mark lines 2 and 3 as Reviewed -> verify green & amber highlighters
             coordinator.setLinesReviewed(orderVf, setOf(2, 3), reviewed = true)
             ApplicationManager.getApplication().executeOnPooledThread {

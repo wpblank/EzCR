@@ -8,19 +8,20 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.ListPopup
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.StatusBarWidget
 import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.ToolWindowManager
-import com.intellij.util.Consumer
-import pub.izumi.ezcr.ui.ReviewProjectUi
+import com.intellij.openapi.wm.impl.status.EditorBasedStatusBarPopup
+import kotlinx.coroutines.CoroutineScope
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
-import java.awt.event.MouseEvent
 
 class EzCrStatusBarWidgetFactory : StatusBarWidgetFactory {
     override fun getId(): String = EzCrStatusBarWidget.WIDGET_ID
@@ -29,92 +30,77 @@ class EzCrStatusBarWidgetFactory : StatusBarWidgetFactory {
 
     override fun isAvailable(project: Project): Boolean = true
 
-    override fun createWidget(project: Project): StatusBarWidget = EzCrStatusBarWidget(project)
+    override fun createWidget(project: Project, scope: CoroutineScope): StatusBarWidget =
+        EzCrStatusBarWidget(project, scope)
 }
 
-class EzCrStatusBarWidget(private val project: Project) :
-    StatusBarWidget,
-    StatusBarWidget.MultipleTextValuesPresentation {
+class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
+    EditorBasedStatusBarPopup(project, false, scope) {
 
     companion object {
         const val WIDGET_ID = "EzCrStatusBarWidget"
     }
 
-    private var statusBar: StatusBar? = null
-
     override fun ID(): String = WIDGET_ID
 
-    override fun getPresentation(): StatusBarWidget.WidgetPresentation = this
+    override fun createInstance(project: Project): StatusBarWidget = EzCrStatusBarWidget(project, scope)
 
     override fun install(statusBar: StatusBar) {
-        this.statusBar = statusBar
+        super.install(statusBar)
         EzCrProjectService.getInstance(project).initializeIfNeeded()
 
         val connection = project.messageBus.connect(this)
         connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onReviewSummaryUpdated() {
-                this@EzCrStatusBarWidget.statusBar?.updateWidget(WIDGET_ID)
+                update()
             }
 
             override fun onSettingsChanged() {
-                this@EzCrStatusBarWidget.statusBar?.updateWidget(WIDGET_ID)
+                update()
             }
         })
-        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener {
-            this.statusBar?.updateWidget(WIDGET_ID)
-        })
+        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { update() })
     }
 
-    override fun getSelectedValue(): String {
+    override fun getWidgetState(file: VirtualFile?): WidgetState {
         val service = EzCrProjectService.getInstance(project)
         service.refreshProgress?.let { progress ->
             return if (progress.totalFiles == null) {
-                EzCrBundle.msg("status.refresh.scanning")
+                WidgetState(
+                    EzCrBundle.msg("tw.refresh.scanning", progress.baselineLabel),
+                    EzCrBundle.msg("status.refresh.scanning"),
+                    true
+                )
             } else {
-                EzCrBundle.msg("status.refresh.comparing", progress.processedFiles, progress.totalFiles)
+                WidgetState(
+                    EzCrBundle.msg("tw.refresh.comparing", progress.baselineLabel),
+                    EzCrBundle.msg("status.refresh.comparing", progress.processedFiles, progress.totalFiles),
+                    true
+                )
             }
         }
         val summary = service.getLatestSummary()
         val settings = EzCrSettingsService.getInstance(project).currentState
 
-        if (!summary.hasGitRepo) {
-            return EzCrBundle.msg("status.noGit")
+        val text = when {
+            !summary.hasGitRepo -> EzCrBundle.msg("status.noGit")
+            !summary.hasActiveBaseline -> EzCrBundle.msg("status.noBaseline")
+            summary.unresolvedProjects.isNotEmpty() ->
+                EzCrBundle.msg("projects.unresolved", summary.unresolvedProjects.joinToString())
+            !settings.highlightingEnabled -> EzCrBundle.msg("status.off", summary.projectLabel)
+            summary.totalUnits == 0 -> EzCrBundle.msg("status.clean", summary.projectLabel)
+            summary.unreviewedUnits == 0 -> EzCrBundle.msg("status.allReviewed", summary.projectLabel, summary.totalUnits)
+            else -> EzCrBundle.msg("status.pending", summary.projectLabel, summary.unreviewedUnits)
         }
-        if (!summary.hasActiveBaseline) {
-            return EzCrBundle.msg("status.noBaseline")
-        }
-        if (summary.unresolvedProjects.isNotEmpty()) return EzCrBundle.msg("projects.unresolved", summary.unresolvedProjects.joinToString())
-        if (!settings.highlightingEnabled) {
-            return EzCrBundle.msg("status.off", summary.projectLabel)
-        }
-        if (summary.totalUnits == 0) {
-            return EzCrBundle.msg("status.clean", summary.projectLabel)
-        }
-        return if (summary.unreviewedUnits == 0) {
-            EzCrBundle.msg("status.allReviewed", summary.projectLabel, summary.totalUnits)
+        val tooltip = if (summary.hasActiveBaseline) {
+            EzCrBundle.msg("status.tooltip", summary.projectLabel, summary.reviewedUnits, summary.totalUnits)
         } else {
-            EzCrBundle.msg("status.pending", summary.projectLabel, summary.unreviewedUnits)
+            summary.inactiveHint.ifEmpty { EzCrBundle.msg("status.tooltip.noBaseline") }
         }
+        return WidgetState(tooltip, text, true)
     }
 
-    override fun getTooltipText(): String {
-        val service = EzCrProjectService.getInstance(project)
-        service.refreshProgress?.let {
-            return EzCrBundle.msg(if (it.totalFiles == null) "tw.refresh.scanning" else "tw.refresh.comparing", it.baselineLabel)
-        }
-        val summary = service.getLatestSummary()
-        if (!summary.hasActiveBaseline) {
-            return summary.inactiveHint.ifEmpty { EzCrBundle.msg("status.tooltip.noBaseline") }
-        }
-        return EzCrBundle.msg(
-            "status.tooltip",
-            summary.projectLabel,
-            summary.reviewedUnits,
-            summary.totalUnits
-        )
-    }
-
-    override fun getPopup(): ListPopup {
+    override fun createPopup(context: DataContext): ListPopup {
         val group = DefaultActionGroup()
         val settingsService = EzCrSettingsService.getInstance(project)
 
@@ -163,15 +149,9 @@ class EzCrStatusBarWidget(private val project: Project) :
         return JBPopupFactory.getInstance().createActionGroupPopup(
             EzCrBundle.msg("plugin.name"),
             group,
-            DataContext.EMPTY_CONTEXT,
+            context,
             JBPopupFactory.ActionSelectionAid.SPEEDSEARCH,
             true
         )
-    }
-
-    override fun getClickConsumer(): Consumer<MouseEvent>? = null
-
-    override fun dispose() {
-        statusBar = null
     }
 }

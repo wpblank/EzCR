@@ -23,7 +23,6 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -248,7 +247,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
     @TestOnly
     fun refreshSynchronouslyForTest(file: VirtualFile? = null) {
         bgExecutor.submit {
-            if (file == null) runFullRefreshInternal() else refreshSingleVirtualFileInternal(file, null)
+            if (file == null) runFullRefreshInternal() else refreshSingleVirtualFileInternal(file)
         }.get()
     }
 
@@ -305,15 +304,12 @@ class EzCrProjectService(private val project: Project) : Disposable {
     fun setLinesReviewed(file: VirtualFile, selectedLines: Set<Int>, reviewed: Boolean) {
         if (selectedLines.isEmpty() || project.isDisposed) return
         if (!latestSummary.hasActiveBaseline) return
-        val doc = ReadAction.compute<Document?, Throwable> {
-            FileDocumentManager.getInstance().getDocument(file)
-        }
         val generation = publishedGeneration
         bgExecutor.submit {
             if (generation != refreshGeneration) return@submit
             val snap = getSnapshotForVirtualFile(file)
                 ?: run {
-                    refreshSingleVirtualFileInternal(file, doc)
+                    refreshSingleVirtualFileInternal(file)
                     getSnapshotForVirtualFile(file)
                 } ?: return@submit
 
@@ -357,7 +353,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
                 )
             }
 
-            refreshSingleVirtualFileInternal(file, doc)
+            refreshSingleVirtualFileInternal(file)
         }
     }
 
@@ -394,9 +390,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
 
     fun setHunkReviewed(file: VirtualFile, snapshot: FileReviewSnapshot, hunk: DiffHunk, reviewed: Boolean) {
         if (project.isDisposed) return
-        val doc = ReadAction.compute<Document?, Throwable> {
-            FileDocumentManager.getInstance().getDocument(file)
-        }
         bgExecutor.submit {
             val snap = getSnapshotForVirtualFile(file) ?: return@submit
             if (snapshot.reviewScopeId != snap.reviewScopeId || hunk !in snap.hunks) return@submit
@@ -423,7 +416,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
                     deletionKeysToRemove = delKeys
                 )
             }
-            refreshSingleVirtualFileInternal(file, doc)
+            refreshSingleVirtualFileInternal(file)
         }
     }
 
@@ -539,9 +532,8 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }.coerceAtLeast(0)
 
         ApplicationManager.getApplication().invokeLater({
-            if (project.isDisposed || !isLive(snap)) return@invokeLater
-            val descriptor = OpenFileDescriptor(project, vf, targetLine, 0)
-            FileEditorManager.getInstance(project).openTextEditor(descriptor, true)
+            if (project.isDisposed || !vf.isValid || !isLive(snap)) return@invokeLater
+            OpenFileDescriptor(project, vf, targetLine, 0).navigateInEditor(project, true)
         }, ModalityState.nonModal())
     }
 
@@ -636,14 +628,14 @@ class EzCrProjectService(private val project: Project) : Disposable {
             val single = active.singleOrNull()?.second
             val displayLabel = single?.baselineLabel() ?: EzCrBundle.msg("projects.count", active.size)
             if (!updateRefreshProgress(generation, BaselineRefreshProgress(displayLabel))) return
-            val unsavedDocs = ReadAction.compute<Map<String, Pair<VirtualFile, CharSequence>>, RuntimeException> {
+            val unsavedDocs = ReadAction.nonBlocking<Map<String, Pair<VirtualFile, CharSequence>>> {
                 val fdm = FileDocumentManager.getInstance()
                 fdm.unsavedDocuments.mapNotNull { doc ->
                     val vf = fdm.getFile(doc)
                     if (vf == null || !vf.isInLocalFileSystem || vf.fileType.isBinary) null
                     else vf.path to (vf to doc.immutableCharSequence)
                 }.toMap()
-            }
+            }.executeSynchronously()
             val pending = LinkedHashMap<EzCrGitService.ResolvedBaseline, List<EzCrGitService.RawChangedFile>>()
             for ((repo, entry) in active) {
                 if (generation != refreshGeneration) return
@@ -784,7 +776,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
     }
 
-    private fun refreshSingleVirtualFileInternal(vf: VirtualFile, docHint: Document?) {
+    private fun refreshSingleVirtualFileInternal(vf: VirtualFile, docHint: Document? = null) {
         if (project.isDisposed || vf.fileType.isBinary) return
         val generation = refreshGeneration
         if (publishedGeneration != generation) return
@@ -814,10 +806,10 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
 
         val newSnap = if (entry?.relativePath == relPath) {
-            val currentText = ReadAction.compute<String?, Throwable> {
+            val currentText = ReadAction.nonBlocking<String?> {
                 val doc = docHint ?: FileDocumentManager.getInstance().getDocument(vf)
                 doc?.immutableCharSequence?.toString()
-            } ?: readDiskFileSafely(File(vf.path), vf.charset)
+            }.executeSynchronously() ?: readDiskFileSafely(File(vf.path), vf.charset)
 
             computeSnapshotForEntry(
                 repo = repo,
@@ -913,9 +905,9 @@ class EzCrProjectService(private val project: Project) : Disposable {
             inMemoryText != null -> inMemoryText
             ioFile.isFile -> {
                 val cachedText = vf?.let {
-                    ReadAction.compute<String?, RuntimeException> {
+                    ReadAction.nonBlocking<String?> {
                         FileDocumentManager.getInstance().getCachedDocument(it)?.immutableCharSequence?.toString()
-                    }
+                    }.executeSynchronously()
                 }
                 cachedText ?: readDiskFileSafely(ioFile, charset) ?: return null
             }
