@@ -203,23 +203,13 @@ class EzCrFileTreeModelTest {
             "tw.tree.collapseAll",
             "tw.tree.fileCount"
         )
-        val prevLang = EzCrBundle.configuredLanguage
-        try {
-            EzCrBundle.configuredLanguage = UiLanguage.ZH_CN
-            for (key in keys) {
-                assertFalse("Missing ZH key: $key", EzCrBundle.msg(key, 3) == key)
-            }
-            assertEquals("3 个文件", EzCrBundle.msg("tw.tree.fileCount", 3))
-
-            EzCrBundle.configuredLanguage = UiLanguage.EN
-            for (key in keys) {
-                assertFalse("Missing EN key: $key", EzCrBundle.msg(key, 3) == key)
-            }
-            assertEquals("1 file", EzCrBundle.msg("tw.tree.fileCount", 1))
-            assertEquals("3 files", EzCrBundle.msg("tw.tree.fileCount", 3))
-        } finally {
-            EzCrBundle.configuredLanguage = prevLang
+        for (key in keys) {
+            assertFalse("Missing ZH key: $key", EzCrBundle.msg(UiLanguage.ZH_CN, key, 3) == key)
+            assertFalse("Missing EN key: $key", EzCrBundle.msg(UiLanguage.EN, key, 3) == key)
         }
+        assertEquals("3 个文件", EzCrBundle.msg(UiLanguage.ZH_CN, "tw.tree.fileCount", 3))
+        assertEquals("1 file", EzCrBundle.msg(UiLanguage.EN, "tw.tree.fileCount", 1))
+        assertEquals("3 files", EzCrBundle.msg(UiLanguage.EN, "tw.tree.fileCount", 3))
     }
 
     private fun DefaultMutableTreeNode.childAt(index: Int): DefaultMutableTreeNode =

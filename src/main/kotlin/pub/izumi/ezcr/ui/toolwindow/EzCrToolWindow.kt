@@ -179,6 +179,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             override fun onSettingsChanged() {
                 rebuildView()
             }
+
+            override fun onLanguageChanged() {
+                rebuildView()
+                actionToolbar.updateActionsAsync()
+            }
         })
         connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
             override fun selectionChanged(event: FileEditorManagerEvent) {
@@ -944,11 +949,11 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         val total = progress.totalFiles
         if (total == null) {
-            refreshLabel.text = EzCrBundle.msg("tw.refresh.scanning", progress.baselineLabel)
+            refreshLabel.text = EzCrBundle.msg("tw.refresh.scanning", EzCrBundle.baselineLabel(progress))
             refreshLabel.toolTipText = refreshLabel.text
         } else {
             refreshLabel.text = EzCrBundle.msg("tw.refresh.files", progress.processedFiles, total)
-            refreshLabel.toolTipText = EzCrBundle.msg("tw.refresh.comparing", progress.baselineLabel)
+            refreshLabel.toolTipText = EzCrBundle.msg("tw.refresh.comparing", EzCrBundle.baselineLabel(progress))
         }
     }
 

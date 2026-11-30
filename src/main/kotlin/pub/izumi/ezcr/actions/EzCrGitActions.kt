@@ -21,6 +21,7 @@ import git4idea.repo.GitRepository
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.ReviewProjectUi
+import javax.swing.Icon
 
 private val selectedRepoKey = DataKey.create<GitRepository>("Git.Selected.Repository")
 private val affectedReposKey = DataKey.create<List<GitRepository>>("Git.Repositories")
@@ -61,7 +62,11 @@ private fun updateBaselineAction(presentation: Presentation, project: Project, r
  * - Top/Bottom Git Branches widget popup
  * - Git History commit row `Branch '...'` submenu
  */
-class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
+class SetGitBranchAsBaselineAction : AnAction(
+    EzCrBundle.pointer("git.setBranchBaseline.text"),
+    EzCrBundle.pointer("git.setBranchBaseline.desc"),
+    null as Icon?
+), DumbAware {
 
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 

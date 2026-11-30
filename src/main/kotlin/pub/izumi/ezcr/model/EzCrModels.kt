@@ -202,9 +202,10 @@ data class FileReviewSnapshot(
 }
 
 data class BaselineRefreshProgress(
-    val baselineLabel: String,
+    val baseline: ReviewBaseline?,
     val processedFiles: Int = 0,
-    val totalFiles: Int? = null
+    val totalFiles: Int? = null,
+    val projectCount: Int = 1
 )
 
 /**

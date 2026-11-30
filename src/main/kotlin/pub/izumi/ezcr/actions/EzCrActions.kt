@@ -15,11 +15,12 @@ import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
+import javax.swing.Icon
 
 /**
  * Action group in the Editor Right-Click Context Menu and Tools Menu.
  */
-class EzCrActionGroup : DefaultActionGroup(), DumbAware {
+class EzCrActionGroup : DefaultActionGroup(EzCrBundle.pointer("action.group.title"), true), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -31,7 +32,11 @@ class EzCrActionGroup : DefaultActionGroup(), DumbAware {
 /**
  * Right-click / shortcut action: Mark selected changed lines (or current caret line) as Reviewed.
  */
-class MarkLinesReviewedAction : AnAction(), DumbAware {
+class MarkLinesReviewedAction : AnAction(
+    EzCrBundle.pointer("action.markReviewed.text"),
+    EzCrBundle.pointer("action.markReviewed.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -81,7 +86,11 @@ class MarkLinesReviewedAction : AnAction(), DumbAware {
 /**
  * Right-click / shortcut action: Release (unmark) Reviewed status on selected lines back to Unreviewed.
  */
-class ReleaseLinesReviewAction : AnAction(), DumbAware {
+class ReleaseLinesReviewAction : AnAction(
+    EzCrBundle.pointer("action.releaseReview.text"),
+    EzCrBundle.pointer("action.releaseReview.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -130,7 +139,11 @@ class ReleaseLinesReviewAction : AnAction(), DumbAware {
 /**
  * Smart single-shortcut action: Toggle Reviewed / Unreviewed status on selected changed lines.
  */
-class ToggleLinesReviewAction : AnAction(), DumbAware {
+class ToggleLinesReviewAction : AnAction(
+    EzCrBundle.pointer("action.toggleReview.text"),
+    EzCrBundle.pointer("action.toggleReview.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -170,7 +183,11 @@ class ToggleLinesReviewAction : AnAction(), DumbAware {
 /**
  * Jump to the next unreviewed hunk in the current file or next changed file.
  */
-class NextUnreviewedChangeAction : AnAction(), DumbAware {
+class NextUnreviewedChangeAction : AnAction(
+    EzCrBundle.pointer("action.nextUnreviewed.text"),
+    EzCrBundle.pointer("action.nextUnreviewed.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -190,7 +207,11 @@ class NextUnreviewedChangeAction : AnAction(), DumbAware {
 /**
  * Jump to the previous unreviewed hunk in the current file or previous changed file.
  */
-class PrevUnreviewedChangeAction : AnAction(), DumbAware {
+class PrevUnreviewedChangeAction : AnAction(
+    EzCrBundle.pointer("action.prevUnreviewed.text"),
+    EzCrBundle.pointer("action.prevUnreviewed.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -210,7 +231,11 @@ class PrevUnreviewedChangeAction : AnAction(), DumbAware {
 /**
  * Mark all changed lines in the current file as Reviewed.
  */
-class MarkCurrentFileReviewedAction : AnAction(), DumbAware {
+class MarkCurrentFileReviewedAction : AnAction(
+    EzCrBundle.pointer("action.markFileReviewed.text"),
+    EzCrBundle.pointer("action.markFileReviewed.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -239,7 +264,11 @@ class MarkCurrentFileReviewedAction : AnAction(), DumbAware {
 /**
  * Release all Reviewed marks in the current file.
  */
-class ReleaseCurrentFileReviewAction : AnAction(), DumbAware {
+class ReleaseCurrentFileReviewAction : AnAction(
+    EzCrBundle.pointer("action.releaseFileReview.text"),
+    EzCrBundle.pointer("action.releaseFileReview.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -268,7 +297,11 @@ class ReleaseCurrentFileReviewAction : AnAction(), DumbAware {
 /**
  * Open side-by-side Diff view comparing the current file against the baseline branch (`origin/master`).
  */
-class CompareFileWithBaseAction : AnAction(), DumbAware {
+class CompareFileWithBaseAction : AnAction(
+    EzCrBundle.pointer("action.compareWithBase.text"),
+    EzCrBundle.pointer("action.compareWithBase.desc"),
+    null as Icon?
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
@@ -298,7 +331,8 @@ class CompareFileWithBaseAction : AnAction(), DumbAware {
  * Toggle editor review line highlighting on/off without clearing saved review progress.
  */
 class ToggleReviewHighlightingAction : ToggleAction(
-    { EzCrBundle.msg("action.toggleHighlight.text") },
+    EzCrBundle.pointer("action.toggleHighlight.text"),
+    EzCrBundle.pointer("action.toggleHighlight.desc"),
     AllIcons.Actions.Show
 ), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT

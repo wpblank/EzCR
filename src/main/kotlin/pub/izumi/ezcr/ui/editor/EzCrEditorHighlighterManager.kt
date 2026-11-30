@@ -63,7 +63,6 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         val background: Color?,
         val gutter: Color?,
         val stripe: Color?,
-        val stripeTooltip: String?,
         val reviewed: Boolean
     )
 
@@ -94,6 +93,10 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         project.messageBus.connect(this).subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onEditorHighlightingChanged() {
                 ApplicationManager.getApplication().invokeLater(::refreshAllEditors, ModalityState.any())
+            }
+
+            override fun onLanguageChanged() {
+                onEditorHighlightingChanged()
             }
         })
 
@@ -166,27 +169,30 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             background = if (drawBackground) EzCrColors.unreviewedLineBackground() else null,
             gutter = if (drawGutter) unreviewedGutterColor else null,
             stripe = if (drawStripe) unreviewedGutterColor else null,
-            stripeTooltip = if (drawStripe) EzCrBundle.msg("state.unreviewed") else null,
             reviewed = false
         )
         val reviewed = HighlightStyle(
             background = if (drawBackground) EzCrColors.reviewedLineBackground() else null,
             gutter = if (drawGutter) EzCrColors.reviewedGutterColor() else null,
             stripe = null,
-            stripeTooltip = null,
             reviewed = true
         )
-        val pendingDeletion = pending.copy(
-            background = null,
-            stripeTooltip = if (drawStripe) EzCrBundle.msg("state.deleted.unreviewed") else null
-        )
+        val pendingDeletion = pending.copy(background = null)
         val reviewedDeletion = reviewed.copy(background = null)
+        val pendingTooltip = if (drawStripe) EzCrBundle.msg("state.unreviewed") else null
+        val pendingDeletionTooltip = if (drawStripe) EzCrBundle.msg("state.deleted.unreviewed") else null
 
         fun updateRange(start: Int, end: Int, layer: Int, style: HighlightStyle, hunk: DiffHunk) {
             if (style.background == null && style.gutter == null && style.stripe == null) return
+            val tooltip = when {
+                style.stripe == null -> null
+                hunk.kind == HunkKind.DELETED -> pendingDeletionTooltip
+                else -> pendingTooltip
+            }
             val existing = unused[HighlightKey(start, end, layer, style)]?.removeFirstOrNull()
             if (existing != null) {
                 (existing.marker.lineMarkerRenderer as? EzCrGutterRenderer)?.updateSnapshot(project, file, snapshot, hunk)
+                if (existing.marker.errorStripeTooltip != tooltip) existing.marker.errorStripeTooltip = tooltip
                 active.add(existing)
                 return
             }
@@ -200,7 +206,7 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             }
             if (style.stripe != null) {
                 marker.setErrorStripeMarkColor(style.stripe)
-                marker.errorStripeTooltip = style.stripeTooltip
+                marker.errorStripeTooltip = tooltip
             }
             active.add(ReviewHighlight(marker, style))
         }

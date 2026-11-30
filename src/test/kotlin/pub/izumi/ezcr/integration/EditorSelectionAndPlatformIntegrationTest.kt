@@ -1,5 +1,6 @@
 package pub.izumi.ezcr.integration
 
+import com.intellij.DynamicBundle
 import com.intellij.icons.AllIcons
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionGroup
@@ -23,10 +24,12 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
+import com.intellij.openapi.keymap.impl.ui.ActionsTreeUtil
 import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import com.intellij.util.xmlb.XmlSerializer
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsDirectoryMapping
@@ -45,13 +48,16 @@ import git4idea.GitVcs
 import git4idea.GitReference
 import git4idea.actions.branch.GitBranchActionsDataKeys
 import git4idea.repo.GitRepositoryManager
+import org.jdom.Element
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.LineDiffState
+import pub.izumi.ezcr.model.UiLanguage
 import pub.izumi.ezcr.service.EzCrProjectService
+import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
 import pub.izumi.ezcr.state.EzCrPreferences
@@ -61,12 +67,16 @@ import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
 import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
+import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import pub.izumi.ezcr.ui.toolwindow.EzCrToolWindowPanel
 import pub.izumi.ezcr.ui.toolwindow.EzCrTreeNodeData
 import com.intellij.openapi.util.Disposer
 import java.awt.Container
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
+import javax.swing.JCheckBox
+import javax.swing.JComboBox
 import java.util.function.Consumer
 import javax.swing.JLabel
 import javax.swing.JProgressBar
@@ -107,6 +117,61 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         assertNotNull(EzCrProjectService.getInstance(project))
     }
 
+    fun testLanguageFollowsTheIdeAndCanBeOverriddenInSettings() {
+        val preferences = EzCrPreferences.getInstance()
+        val original = preferences.currentState
+        val configurable = EzCrSettingsConfigurable(project)
+        try {
+            val savedWithoutLanguage = XmlSerializer.deserialize(
+                Element("EzCrPreferences"), EzCrPreferences.StateBean::class.java
+            )
+            preferences.loadState(savedWithoutLanguage)
+            assertEquals(UiLanguage.AUTO, preferences.currentState.language)
+
+            val ideLanguage = EzCrBundle.languageForIde(DynamicBundle.getLocale())
+            val systemLocale = Locale.getDefault()
+            try {
+                Locale.setDefault(if (ideLanguage == UiLanguage.ZH_CN) Locale.ENGLISH else Locale.SIMPLIFIED_CHINESE)
+                assertEquals(EzCrBundle.msg(ideLanguage, "projects.select"), EzCrBundle.msg("projects.select"))
+            } finally {
+                Locale.setDefault(systemLocale)
+            }
+
+            val keymapAction = ActionsTreeUtil.getTemplatePresentation("EzCR.MarkLinesReviewed", null)!!
+            val component = configurable.createComponent()
+            val comboBox = UIUtil.findComponentsOfType(component, JComboBox::class.java)
+                .single { it.getItemAt(0).toString() == EzCrBundle.msg("lang.auto") }
+            var languageChanges = 0
+            ApplicationManager.getApplication().messageBus.connect(testRootDisposable)
+                .subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+                    override fun onLanguageChanged() { languageChanges++ }
+                    override fun onSettingsChanged() { fail("Changing the language must use the language change event") }
+                })
+
+            for ((language, index) in listOf(UiLanguage.ZH_CN to 1, UiLanguage.EN to 2, UiLanguage.AUTO to 0)) {
+                comboBox.selectedIndex = index
+                assertTrue(configurable.isModified)
+                configurable.apply()
+                assertFalse(configurable.isModified)
+                assertEquals(language, preferences.currentState.language)
+                assertEquals(language, XmlSerializer.deserialize(
+                    XmlSerializer.serialize(preferences.getState()), EzCrPreferences.StateBean::class.java
+                ).language)
+                val displayedLanguage = if (language == UiLanguage.AUTO) ideLanguage else language
+                val pinned = BaselineRefreshProgress(ReviewBaseline.commit("a".repeat(40)))
+                assertEquals(EzCrBundle.msg(displayedLanguage, "baseline.commit", "aaaaaaa"), EzCrBundle.baselineLabel(pinned))
+                assertEquals(EzCrBundle.msg(displayedLanguage, "action.markReviewed.text"), keymapAction.text)
+                assertEquals(EzCrBundle.msg(displayedLanguage, "action.markReviewed.desc"), keymapAction.description)
+                val labels = UIUtil.findComponentsOfType(component, JCheckBox::class.java).map { it.text }
+                assertContainsElements(labels, EzCrBundle.msg(displayedLanguage, "settings.includeUntracked"))
+            }
+            assertEquals(3, languageChanges)
+        } finally {
+            configurable.disposeUIResources()
+            preferences.loadState(original)
+        }
+    }
+
     fun testNamedProjectsSurviveSerialization() {
         val settings = EzCrSettingsService.getInstance(project)
         val progress = EzCrReviewStateService.getInstance(project)
@@ -114,7 +179,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val root = "/repo"
             assertTrue(settings.createProject(root, "feature/live", ReviewBaseline("origin/release")))
             val active = settings.projectFor(root, "feature/live")!!
-            assertEquals("默认项目", active.displayName())
+            assertEquals(EzCrBundle.msg("projects.default"), active.displayName())
             assertTrue(settings.createProject(root, "feature/old", ReviewBaseline("origin/release"), "Feature/Old"))
             assertTrue(settings.createProject("/other", "feature/live", ReviewBaseline("origin/release")))
             assertNull(settings.projectFor(root, "feature/new"))
@@ -420,9 +485,10 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertNull(coordinator.getSnapshotForVirtualFile(auditLogVf))
             assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
 
-            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2")))
-            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", totalFiles = 4)))
-            assertTrue(updates.contains(BaselineRefreshProgress("origin/release-v2", processedFiles = 4, totalFiles = 4)))
+            val expectedProgress = BaselineRefreshProgress(ReviewBaseline(remoteReleaseBranch.fullName))
+            assertTrue(updates.contains(expectedProgress))
+            assertTrue(updates.contains(expectedProgress.copy(totalFiles = 4)))
+            assertTrue(updates.contains(expectedProgress.copy(processedFiles = 4, totalFiles = 4)))
             assertNull(coordinator.refreshProgress)
 
             // 6b. Verify Tool Window List <-> Tree switching, persistence, selection transfer, and folder selection
@@ -430,7 +496,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             try {
                 assertEquals(FileListViewMode.LIST, toolWindowPanel.currentViewMode)
                 assertEquals(4, toolWindowPanel.fileList.model.size)
-                assertEquals("默认项目 ▾", toolWindowPanel.projectButton.text)
+                assertEquals("${EzCrBundle.msg("projects.default")} ▾", toolWindowPanel.projectButton.text)
                 assertEquals("feat/vip-discount → origin/release-v2", toolWindowPanel.branchPairLabel.text)
 
                 val header = toolWindowPanel.projectButton.parent
@@ -468,10 +534,29 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 val showMarks = updateToolbarAction(eyeAction)
                 assertFalse(eyeAction.isSelected(showMarks))
-                assertEquals("显示编辑器 Review 标记", showMarks.presentation.text)
+                assertEquals(EzCrBundle.msg("tw.editorMarks.show"), showMarks.presentation.text)
                 eyeAction.actionPerformed(showMarks)
                 PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
                 assertTrue(reviewHighlights().any { it.lineMarkerRenderer != null })
+
+                val preferences = EzCrPreferences.getInstance()
+                val savedLanguage = preferences.currentState.language
+                val stripe = reviewHighlights().first { it.errorStripeTooltip != null }
+                try {
+                    for ((language, name) in listOf(UiLanguage.ZH_CN to "默认项目", UiLanguage.EN to "Default Project")) {
+                        preferences.setLanguage(language)
+                        assertEquals("$name ▾", toolWindowPanel.projectButton.text)
+                        assertTrue(coordinator.isComparisonCurrent())
+                        PlatformTestUtil.waitWithEventsDispatching("Review summary and editor tooltip did not switch languages", {
+                            coordinator.getLatestSummary().projectLabel.startsWith("$name ·") &&
+                                stripe.errorStripeTooltip == EzCrBundle.msg("state.unreviewed")
+                        }, 30)
+                        assertTrue(stripe.isValid)
+                        assertSame(summary.files.first(), coordinator.getLatestSummary().files.first())
+                    }
+                } finally {
+                    preferences.setLanguage(savedLanguage)
+                }
 
                 // Select `web/.gitignore` in List mode and switch to Tree mode
                 val webIndex = (0 until toolWindowPanel.fileList.model.size).first {
@@ -481,7 +566,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 assertFalse(header.components.any { it is JProgressBar })
                 val labels = header.components.filterIsInstance<JLabel>()
-                val summaryText = "已审 0/${summary.totalUnits} 行 · 0/${summary.totalFiles} 个文件"
+                val summaryText = EzCrBundle.msg("tw.summary.progress", 0, summary.totalUnits, 0, summary.totalFiles)
                 val reviewLabel = labels.single { it.text == summaryText }
                 val refresh = project.messageBus.syncPublisher(EzCrRefreshListener.TOPIC)
                 val projectButton = toolWindowPanel.projectButton
@@ -497,12 +582,12 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                         assertTrue(control.width > 0 && control.x >= 0 && control.bounds.maxX <= header.width)
                     }
                     assertTrue(reviewLabel.isVisible)
-                    refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel))
+                    refresh.onRefreshProgressChanged(expectedProgress)
                     val scanning = EzCrBundle.msg("tw.refresh.scanning", summary.baselineLabel)
                     val loading = labels.single { it.isVisible && it.text == scanning }
                     assertNotNull(loading.icon)
                     assertFalse(reviewLabel.isVisible)
-                    refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel, 2, 4))
+                    refresh.onRefreshProgressChanged(expectedProgress.copy(processedFiles = 2, totalFiles = 4))
                     layoutChildren(toolWindowPanel)
                     assertEquals(EzCrBundle.msg("tw.refresh.files", 2, 4), loading.text)
                     assertTrue(loading.width > 0 && loading.bounds.maxX <= header.width)
@@ -517,7 +602,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 toolWindowPanel.switchViewMode(FileListViewMode.TREE)
                 assertEquals(FileListViewMode.TREE, toolWindowPanel.currentViewMode)
                 assertFalse(reviewLabel.isVisible)
-                refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel, 2, 4))
+                refresh.onRefreshProgressChanged(expectedProgress.copy(processedFiles = 2, totalFiles = 4))
                 assertTrue(labels.any { it.isVisible && it.text == EzCrBundle.msg("tw.refresh.files", 2, 4) })
                 refresh.onRefreshProgressChanged(null)
                 assertFalse(reviewLabel.isVisible)
@@ -646,7 +731,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             // Two branches with identical commits, paths and target refs must still have separate marks.
             val settings = EzCrSettingsService.getInstance(project)
             val original = ReviewProjectUi.active(project, gitRepo)!!
-            assertEquals("默认项目", original.displayName())
+            assertEquals(EzCrBundle.msg("projects.default"), original.displayName())
             assertTrue(coordinator.getLatestSummary().projectLabel.contains("feat/vip-discount"))
             fun checkout(vararg args: String) {
                 runGit(repoDir, "checkout", *args)
@@ -711,7 +796,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             awaitProject(null)
             assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
             checkout(original.localBranch)
-            awaitProject("默认项目")
+            awaitProject(EzCrBundle.msg("projects.default"))
             val restored = coordinator.getSnapshotForVirtualFile(orderVf)!!
             assertEquals(LineDiffState.CHANGED_REVIEWED, restored.stateForLine(2))
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, restored.stateForLine(3))
@@ -722,7 +807,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEditorLineColor(2, EzCrColors.unreviewedLineBackground().rgb)
             assertEditorLineColor(3, EzCrColors.reviewedLineBackground().rgb)
             checkout(original.localBranch)
-            awaitProject("默认项目")
+            awaitProject(EzCrBundle.msg("projects.default"))
 
             // A single-file refresh also removes a cached snapshot after the ignore rules change.
             val localExclude = File(repoDir, ".git/info/exclude")
@@ -813,7 +898,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 coordinator.refreshSynchronouslyForTest()
                 assertFalse(currentScope in progress.getState().scopes)
                 checkout(original.localBranch)
-                awaitProject("默认项目")
+                awaitProject(EzCrBundle.msg("projects.default"))
             } finally {
                 TestDialogManager.setTestDialog(dialog)
                 Disposer.dispose(panel)

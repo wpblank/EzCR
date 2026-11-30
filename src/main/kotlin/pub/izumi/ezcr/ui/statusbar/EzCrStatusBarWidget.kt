@@ -58,6 +58,10 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
             override fun onSettingsChanged() {
                 update()
             }
+
+            override fun onLanguageChanged() {
+                update()
+            }
         })
         connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { update() })
     }
@@ -67,13 +71,13 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
         service.refreshProgress?.let { progress ->
             return if (progress.totalFiles == null) {
                 WidgetState(
-                    EzCrBundle.msg("tw.refresh.scanning", progress.baselineLabel),
+                    EzCrBundle.msg("tw.refresh.scanning", EzCrBundle.baselineLabel(progress)),
                     EzCrBundle.msg("status.refresh.scanning"),
                     true
                 )
             } else {
                 WidgetState(
-                    EzCrBundle.msg("tw.refresh.comparing", progress.baselineLabel),
+                    EzCrBundle.msg("tw.refresh.comparing", EzCrBundle.baselineLabel(progress)),
                     EzCrBundle.msg("status.refresh.comparing", progress.processedFiles, progress.totalFiles),
                     true
                 )

@@ -54,6 +54,10 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.3</h3>
+            <ul>
+                <li>Follow the IDE interface language by default, or switch EzCR between Simplified Chinese and English in its settings.</li>
+            </ul>
             <h3>0.3.2</h3>
             <ul>
                 <li>Keep unchanged Review backgrounds and gutter markers visible while editing and refreshing comparisons.</li>

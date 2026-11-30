@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class GitOutputParsingAndStateIsolationTest {
 
@@ -121,6 +122,14 @@ class GitOutputParsingAndStateIsolationTest {
     }
 
     @Test
+    fun `IDE locale selects Simplified Chinese or falls back to English`() {
+        assertEquals(UiLanguage.ZH_CN, EzCrBundle.languageForIde(Locale.SIMPLIFIED_CHINESE))
+        assertEquals(UiLanguage.ZH_CN, EzCrBundle.languageForIde(Locale.forLanguageTag("zh-Hant-TW")))
+        assertEquals(UiLanguage.EN, EzCrBundle.languageForIde(Locale.US))
+        assertEquals(UiLanguage.EN, EzCrBundle.languageForIde(Locale.JAPANESE))
+    }
+
+    @Test
     fun `bilingual localization messages resolve cleanly in both Chinese and English`() {
         val sampleKeys = listOf(
             "plugin.name",
@@ -140,20 +149,17 @@ class GitOutputParsingAndStateIsolationTest {
             "git.setCommitBaseline",
             "git.commitPrompt",
             "git.invalidCommit",
-            "baseline.commit"
+            "baseline.commit",
+            "git.setBranchBaseline.text",
+            "lang.auto"
         )
 
-        EzCrBundle.configuredLanguage = UiLanguage.ZH_CN
         for (key in sampleKeys) {
-            val valZh = EzCrBundle.msg(key, "origin/master", 5, 10, 2, 3)
+            val valZh = EzCrBundle.msg(UiLanguage.ZH_CN, key, "origin/master", 5, 10, 2, 3)
             assertFalse("Chinese key missing: $key", valZh == key)
-        }
 
-        EzCrBundle.configuredLanguage = UiLanguage.EN
-        for (key in sampleKeys) {
-            val valEn = EzCrBundle.msg(key, "origin/master", 5, 10, 2, 3)
+            val valEn = EzCrBundle.msg(UiLanguage.EN, key, "origin/master", 5, 10, 2, 3)
             assertFalse("English key missing: $key", valEn == key)
         }
-        EzCrBundle.configuredLanguage = UiLanguage.ZH_CN
     }
 }

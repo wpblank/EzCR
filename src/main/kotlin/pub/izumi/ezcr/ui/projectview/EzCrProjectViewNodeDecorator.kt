@@ -71,6 +71,10 @@ class EzCrProjectViewNodeDecorator : ProjectViewNodeDecorator {
                     ProjectView.getInstance(project)?.refresh()
                 }
             }
+
+            override fun onLanguageChanged() {
+                onSettingsChanged()
+            }
         })
     }
 }

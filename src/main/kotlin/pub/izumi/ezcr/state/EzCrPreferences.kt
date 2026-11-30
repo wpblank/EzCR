@@ -7,7 +7,6 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
-import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.UiLanguage
 
@@ -18,7 +17,7 @@ internal const val EZCR_STORAGE_FILE = "ezcr.xml"
 class EzCrPreferences : PersistentStateComponent<EzCrPreferences.StateBean> {
     data class StateBean(
         var includeUntrackedFiles: Boolean = false,
-        var language: UiLanguage = UiLanguage.ZH_CN,
+        var language: UiLanguage = UiLanguage.AUTO,
         var highlightingEnabled: Boolean = true,
         var showLineBackground: Boolean = true,
         var showGutterMarkers: Boolean = true,
@@ -42,14 +41,19 @@ class EzCrPreferences : PersistentStateComponent<EzCrPreferences.StateBean> {
 
     override fun loadState(state: StateBean) {
         currentState = state
-        EzCrBundle.configuredLanguage = state.language
     }
 
     fun updateSettings(mutator: (StateBean) -> Unit) {
         val updated = currentState.copy().apply(mutator)
         if (updated == currentState) return
-        loadState(updated)
+        currentState = updated
         ApplicationManager.getApplication().messageBus.syncPublisher(EzCrChangeListener.TOPIC).onSettingsChanged()
+    }
+
+    fun setLanguage(language: UiLanguage) {
+        if (currentState.language == language) return
+        currentState = currentState.copy(language = language)
+        ApplicationManager.getApplication().messageBus.syncPublisher(EzCrChangeListener.TOPIC).onLanguageChanged()
     }
 
     fun setFileListViewMode(mode: FileListViewMode) {

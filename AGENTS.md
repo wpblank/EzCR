@@ -93,7 +93,7 @@ src/
 │   │   │   ├── EzCrActions.kt               # 编辑器/项目树/Tools 菜单的标记、释放、切换、导航、Diff 与高亮开关 Action
 │   │   │   └── EzCrGitActions.kt            # Git Log 分支树、提交右键菜单与 Git Branches 弹窗的分支和提交基线创建 Action
 │   │   ├── i18n/
-│   │   │   └── EzCrBundle.kt                # 内置双语（默认 ZH_CN，支持 EN / AUTO）文案映射表与 MessageFormat 格式化
+│   │   │   └── EzCrBundle.kt                # 内置中英文案与 MessageFormat 格式化，默认跟随 IDE 界面语言
 │   │   └── ui/
 │   │       ├── EzCrColors.kt                # 浅色/深色主题自适应配色与用户自定义 RGB 覆盖
 │   │       ├── editor/

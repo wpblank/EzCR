@@ -1,30 +1,39 @@
 package pub.izumi.ezcr.i18n
 
+import com.intellij.DynamicBundle
+import com.intellij.openapi.application.ApplicationManager
+import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.UiLanguage
+import pub.izumi.ezcr.state.EzCrPreferences
 import java.text.MessageFormat
 import java.util.Locale
+import java.util.function.Supplier
 
-/**
- * Lightweight bilingual localization bundle for EzCR.
- * Defaults to Simplified Chinese so Chinese UI labels work out-of-the-box even when
- * the host OS / IDE runs under an en_US locale, while allowing instant switching in Settings.
- */
+/** Bilingual EzCR messages, using the IDE's active UI language unless overridden. */
 object EzCrBundle {
 
-    @Volatile
-    var configuredLanguage: UiLanguage = UiLanguage.ZH_CN
-
-    fun isChinese(): Boolean = when (configuredLanguage) {
-        UiLanguage.ZH_CN -> true
-        UiLanguage.EN -> false
-        UiLanguage.AUTO -> Locale.getDefault().language.lowercase(Locale.ROOT).startsWith("zh")
-    }
-
     fun msg(key: String, vararg params: Any): String {
-        val table = if (isChinese()) ZH_MESSAGES else EN_MESSAGES
-        val pattern = table[key] ?: EN_MESSAGES[key] ?: key
-        return if (params.isEmpty()) pattern else MessageFormat.format(pattern, *params)
+        val preference = ApplicationManager.getApplication()?.getService(EzCrPreferences::class.java)
+            ?.currentState?.language ?: UiLanguage.AUTO
+        return msg(preference, key, *params)
     }
+
+    internal fun msg(preference: UiLanguage, key: String, vararg params: Any): String {
+        val language = if (preference == UiLanguage.AUTO) languageForIde(DynamicBundle.getLocale()) else preference
+        val chinese = language == UiLanguage.ZH_CN
+        val table = if (chinese) ZH_MESSAGES else EN_MESSAGES
+        val pattern = table[key] ?: EN_MESSAGES[key] ?: key
+        return if (params.isEmpty()) pattern
+        else MessageFormat(pattern, if (chinese) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH).format(params)
+    }
+
+    internal fun languageForIde(locale: Locale): UiLanguage =
+        if (locale.language == Locale.CHINESE.language) UiLanguage.ZH_CN else UiLanguage.EN
+
+    internal fun pointer(key: String): Supplier<String> = Supplier { msg(key) }
+
+    internal fun baselineLabel(progress: BaselineRefreshProgress): String =
+        progress.baseline?.label() ?: msg("projects.count", progress.projectCount)
 
     fun isDefaultProjectName(name: String): Boolean =
         listOf(ZH_MESSAGES, EN_MESSAGES).any { name.equals(it["projects.default"], ignoreCase = true) }
@@ -74,6 +83,8 @@ object EzCrBundle {
         "git.invalidCommit" to "无法在当前仓库中找到唯一匹配的提交，请检查 SHA。",
         "git.setCommitBaseline" to "EzCR: 将基线固定到{0}",
         "git.setCommitBaseline.description" to "始终将工作区与所选提交对比",
+        "git.setBranchBaseline.text" to "EzCR: 以所选分支创建 Review 基线",
+        "git.setBranchBaseline.desc" to "将所选 Git 分支设为当前 Review 基线",
         "git.setBranchBaseline" to "EzCR: 以分支 ''{0}'' 创建 Review 基线",
         "git.setBranchBaseline.description" to "跟随分支 ''{0}'' 的最新提交",
         "git.activeBaseline" to "✓ EzCR: 当前基线为 ''{0}''",
@@ -214,7 +225,7 @@ object EzCrBundle {
         // Comparison Mode & Language
         "lang.zh" to "简体中文",
         "lang.en" to "English",
-        "lang.auto" to "Follow IDE Locale",
+        "lang.auto" to "Follow IDE Language",
 
         // Git History & Baseline Creation Actions
         "projects.title" to "Manage Review Projects",
@@ -251,6 +262,8 @@ object EzCrBundle {
         "git.invalidCommit" to "The SHA must identify a single commit in this repository.",
         "git.setCommitBaseline" to "EzCR: Pin Review Baseline to {0}",
         "git.setCommitBaseline.description" to "Always compare the working tree with the selected commit",
+        "git.setBranchBaseline.text" to "EzCR: Create Review Baseline from Selected Branch",
+        "git.setBranchBaseline.desc" to "Set the selected Git branch as the active review baseline",
         "git.setBranchBaseline" to "EzCR: Create Review Baseline from Branch ''{0}''",
         "git.setBranchBaseline.description" to "Follow the latest commit on branch ''{0}''",
         "git.activeBaseline" to "✓ EzCR: Active Baseline ''{0}''",

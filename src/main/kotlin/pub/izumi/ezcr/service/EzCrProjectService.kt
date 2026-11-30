@@ -119,7 +119,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
             initialized = true
         }
 
-        EzCrBundle.configuredLanguage = EzCrPreferences.getInstance().currentState.language
         EzCrEditorHighlighterManager.getInstance(project).install()
 
         val conn = project.messageBus.connect(this)
@@ -178,6 +177,10 @@ class EzCrProjectService(private val project: Project) : Disposable {
         conn.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onSettingsChanged() {
                 scheduleFullRefresh(30, settingsChanged = true)
+            }
+
+            override fun onLanguageChanged() {
+                onProjectNamesChanged()
             }
 
             override fun onProjectNamesChanged() {
@@ -622,8 +625,8 @@ class EzCrProjectService(private val project: Project) : Disposable {
             }
 
             val single = active.singleOrNull()?.second
-            val displayLabel = single?.baseline?.label() ?: EzCrBundle.msg("projects.count", active.size)
-            if (!updateRefreshProgress(generation, BaselineRefreshProgress(displayLabel))) return
+            val progress = BaselineRefreshProgress(single?.baseline, projectCount = active.size)
+            if (!updateRefreshProgress(generation, progress)) return
             val unsavedDocs = ReadAction.nonBlocking<Map<String, Pair<VirtualFile, CharSequence>>> {
                 val fdm = FileDocumentManager.getInstance()
                 fdm.unsavedDocuments.mapNotNull { doc ->
@@ -656,7 +659,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             }
 
             val total = pending.values.sumOf { it.size }
-            if (!updateRefreshProgress(generation, BaselineRefreshProgress(displayLabel, totalFiles = total))) return
+            if (!updateRefreshProgress(generation, progress.copy(totalFiles = total))) return
             var processed = 0
             var lastPercent = 0
             val newSnapshots = LinkedHashMap<String, FileReviewSnapshot>()
@@ -683,7 +686,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
                         processed++
                         val percent = (processed.toLong() * 100 / total).toInt()
                         if (percent != lastPercent) {
-                            updateRefreshProgress(generation, BaselineRefreshProgress(displayLabel, processed, total))
+                            updateRefreshProgress(generation, progress.copy(processedFiles = processed, totalFiles = total))
                             lastPercent = percent
                         }
                     }

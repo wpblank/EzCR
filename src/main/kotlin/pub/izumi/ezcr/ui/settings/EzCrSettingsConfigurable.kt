@@ -72,15 +72,23 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     private val reviewedGutterColorPanel = ColorPanel()
 
     private var colorsResetRequested = false
+    private var panel: JPanel? = null
 
     override fun getDisplayName(): String = EzCrBundle.msg("settings.displayName")
 
-    override fun createComponent(): JComponent {
+    override fun createComponent(): JComponent = JPanel(BorderLayout()).also {
+        it.border = JBUI.Borders.empty(6, 10)
+        panel = it
+        rebuildForm(it)
+        reset()
+    }
+
+    private fun rebuildForm(panel: JPanel) {
         languageCombo.model = DefaultComboBoxModel(
             arrayOf(
+                LangOption(UiLanguage.AUTO, EzCrBundle.msg("lang.auto")),
                 LangOption(UiLanguage.ZH_CN, EzCrBundle.msg("lang.zh")),
-                LangOption(UiLanguage.EN, EzCrBundle.msg("lang.en")),
-                LangOption(UiLanguage.AUTO, EzCrBundle.msg("lang.auto"))
+                LangOption(UiLanguage.EN, EzCrBundle.msg("lang.en"))
             )
         )
 
@@ -177,11 +185,10 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             .addComponentFillVertically(JPanel(), 0)
             .panel
 
-        reset()
-        return JPanel(BorderLayout()).apply {
-            border = JBUI.Borders.empty(6, 10)
-            add(form, BorderLayout.NORTH)
-        }
+        panel.removeAll()
+        panel.add(form, BorderLayout.NORTH)
+        panel.revalidate()
+        panel.repaint()
     }
 
     override fun isModified(): Boolean {
@@ -234,8 +241,8 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             }
             resetBranch()
         }
-        EzCrPreferences.getInstance().updateSettings { s ->
-            (languageCombo.selectedItem as? LangOption)?.let { s.language = it.lang }
+        val preferences = EzCrPreferences.getInstance()
+        preferences.updateSettings { s ->
             s.includeUntrackedFiles = includeUntrackedCheck.isSelected
             s.ignoreTrimWhitespace = ignoreWhitespaceCheck.isSelected
             s.highlightingEnabled = enableHighlightCheck.isSelected
@@ -282,6 +289,12 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
                 }
             }
         }
+        val language = (languageCombo.selectedItem as? LangOption)?.lang ?: return
+        if (language != preferences.currentState.language) {
+            preferences.setLanguage(language)
+            panel?.let(::rebuildForm)
+            reset()
+        }
     }
 
     private fun resetBranch() {
@@ -327,6 +340,10 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         unreviewedGutterColorPanel.selectedColor = EzCrColors.unreviewedGutterColor()
         reviewedBgColorPanel.selectedColor = EzCrColors.reviewedLineBackground()
         reviewedGutterColorPanel.selectedColor = EzCrColors.reviewedGutterColor()
+    }
+
+    override fun disposeUIResources() {
+        panel = null
     }
 
     private fun rgbOf(c: Color?): Int? = c?.let { it.rgb and 0xFFFFFF }
