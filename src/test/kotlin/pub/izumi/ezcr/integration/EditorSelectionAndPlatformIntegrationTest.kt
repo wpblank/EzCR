@@ -17,7 +17,10 @@ import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.extensions.PluginId
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.ui.TestDialogManager
@@ -28,6 +31,7 @@ import com.intellij.util.xmlb.XmlSerializer
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsDirectoryMapping
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.SimpleColoredComponent
@@ -891,6 +895,92 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }, 30)
             assertEquals(original.take(7), service.getLatestSummary().baseCommitShort)
         } finally {
+            settings.loadState(EzCrSettingsService.StateBean())
+            EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
+            vcs.directoryMappings = emptyList()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            FileUtil.delete(dir)
+        }
+    }
+
+    fun testEditsAndSavesKeepUnchangedReviewHighlighters() {
+        val dir = Files.createTempDirectory("ezcr-stable-highlights").toFile()
+        val vcs = ProjectLevelVcsManager.getInstance(project)
+        val settings = EzCrSettingsService.getInstance(project)
+        val editorManager = FileEditorManager.getInstance(project)
+        val openedFiles = mutableListOf<VirtualFile>()
+        try {
+            runGit(dir, "init", "-b", "main")
+            val first = File(dir, "first.txt").apply { writeText("original\nkeep\nlast\n") }
+            val second = File(dir, "second.txt").apply { writeText("original\n") }
+            runGit(dir, "add", first.name, second.name)
+            runGit(dir, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "Baseline")
+            val baseline = runGit(dir, "rev-parse", "HEAD").trim()
+            first.writeText("changed\nkeep\nlast\n")
+
+            val root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dir)!!
+            root.refresh(false, true)
+            vcs.directoryMappings = listOf(VcsDirectoryMapping(root.path, GitVcs.NAME))
+            ApplicationManager.getApplication().executeOnPooledThread {
+                GitRepositoryManager.getInstance(project).getRepositoryForRoot(root)!!.update()
+            }.get()
+            val service = EzCrProjectService.getInstance(project)
+            service.initializeIfNeeded()
+            assertTrue(settings.createProject(root.path, "main", ReviewBaseline.commit(baseline)))
+            fun openFile(name: String): Editor {
+                val file = root.findChild(name)!!
+                openedFiles.add(file)
+                return (editorManager.openFile(file, false).first() as TextEditor).editor
+            }
+            val editor = openFile(first.name)
+            val otherEditor = openFile(second.name)
+            PlatformTestUtil.waitWithEventsDispatching("Expected the initial Review background", {
+                editor.markupModel.allHighlighters.any { it.lineMarkerRenderer != null }
+            }, 10)
+
+            val background = EzCrColors.unreviewedLineBackground()
+            val original = editor.markupModel.allHighlighters.single {
+                it.getTextAttributes(editor.colorsScheme)?.backgroundColor == background
+            }
+            val originalGutter = original.lineMarkerRenderer
+            assertNotNull(originalGutter)
+
+            service.refreshSynchronouslyForTest()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue("A full comparison disposed the unchanged background", original.isValid)
+
+            WriteCommandAction.runWriteCommandAction(project) {
+                val doc = editor.document
+                doc.replaceString(doc.getLineStartOffset(2), doc.getLineEndOffset(2), "updated last")
+                otherEditor.document.insertString(0, "updated ")
+            }
+            PlatformTestUtil.waitWithEventsDispatching("Both edited files must receive their own Review markers", {
+                editor.markupModel.allHighlighters.any {
+                    it.startOffset == editor.document.getLineStartOffset(2) && it.lineMarkerRenderer != null
+                } && otherEditor.markupModel.allHighlighters.any { it.lineMarkerRenderer != null }
+            }, 10)
+            assertTrue("Editing another line disposed the unchanged background", original.isValid)
+            assertSame(originalGutter, original.lineMarkerRenderer)
+
+            val progress = mutableListOf<BaselineRefreshProgress>()
+            project.messageBus.connect(testRootDisposable).subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener {
+                if (it != null) progress.add(it)
+            })
+            val documents = FileDocumentManager.getInstance()
+            documents.saveDocument(editor.document)
+            documents.saveDocument(otherEditor.document)
+            PlatformTestUtil.waitForAlarm(550)
+            service.refreshSynchronouslyForTest(openedFiles.first())
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals("changed\nkeep\nupdated last\n", first.readText())
+            assertTrue("An editor save triggered a full repository comparison", progress.isEmpty())
+            assertTrue("Saving disposed the unchanged background", original.isValid)
+        } finally {
+            val documents = FileDocumentManager.getInstance()
+            openedFiles.forEach { file ->
+                documents.getCachedDocument(file)?.let(documents::reloadFromDisk)
+                editorManager.closeFile(file)
+            }
             settings.loadState(EzCrSettingsService.StateBean())
             EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
             vcs.directoryMappings = emptyList()

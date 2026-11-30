@@ -49,7 +49,7 @@ import java.awt.event.MouseEvent
 class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
 
     companion object {
-        private val HIGHLIGHTERS_KEY: Key<MutableList<RangeHighlighter>> =
+        private val HIGHLIGHTERS_KEY: Key<List<ReviewHighlight>> =
             Key.create("pub.izumi.ezcr.editor.highlighters")
 
         // Below Caret Row and Selection so cursor & mouse selections always stay clearly visible
@@ -58,6 +58,18 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
 
         fun getInstance(project: Project): EzCrEditorHighlighterManager = project.service()
     }
+
+    private data class HighlightStyle(
+        val background: Color?,
+        val gutter: Color?,
+        val stripe: Color?,
+        val stripeTooltip: String?,
+        val reviewed: Boolean
+    )
+
+    private data class HighlightKey(val start: Int, val end: Int, val layer: Int, val style: HighlightStyle)
+
+    private data class ReviewHighlight(val marker: RangeHighlighter, val style: HighlightStyle)
 
     @Volatile
     private var installed = false
@@ -111,34 +123,87 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
     }
 
     private fun applyHighlightersToEditor(editor: Editor) {
-        clearHighlighters(editor)
         if (project.isDisposed || editor.isDisposed) return
 
         val kind = editor.editorKind
-        if (kind == EditorKind.CONSOLE || kind == EditorKind.PREVIEW) return
+        if (kind == EditorKind.CONSOLE || kind == EditorKind.PREVIEW) {
+            clearHighlighters(editor)
+            return
+        }
 
         val settings = EzCrPreferences.getInstance().currentState
-        if (!settings.highlightingEnabled) return
-
-        val file = FileDocumentManager.getInstance().getFile(editor.document) ?: return
-        val snapshot = EzCrProjectService.getInstance(project).getSnapshotForVirtualFile(file) ?: return
-        if (!snapshot.isChanged) return
-
         val doc = editor.document
-        if (doc.lineCount <= 0) return
+        val file = FileDocumentManager.getInstance().getFile(doc)
+        if (!settings.highlightingEnabled || file == null || doc.lineCount == 0) {
+            clearHighlighters(editor)
+            return
+        }
+        val snapshot = EzCrProjectService.getInstance(project).getSnapshotForVirtualFile(file)
+        if (snapshot?.isChanged != true) {
+            clearHighlighters(editor)
+            return
+        }
 
         val markup = editor.markupModel
-        val created = ArrayList<RangeHighlighter>()
+        val active = ArrayList<ReviewHighlight>()
+        val unused = HashMap<HighlightKey, ArrayDeque<ReviewHighlight>>()
+        // IntelliJ range markers already track document edits, so match their current offsets.
+        for (highlight in editor.getUserData(HIGHLIGHTERS_KEY).orEmpty()) {
+            val marker = highlight.marker
+            if (marker.isValid) {
+                val key = HighlightKey(marker.startOffset, marker.endOffset, marker.layer, highlight.style)
+                unused.getOrPut(key) { ArrayDeque(1) }.addLast(highlight)
+            }
+        }
 
         // In Diff Viewer, avoid overriding Diff's own line background tint; still draw EzCR gutter bar!
         val drawBackground = settings.showLineBackground && kind != EditorKind.DIFF
         val drawGutter = settings.showGutterMarkers
         val drawStripe = settings.showScrollbarStripes
 
-        val unreviewedBgColor = EzCrColors.unreviewedLineBackground()
         val unreviewedGutterColor = EzCrColors.unreviewedGutterColor()
-        val reviewedBgColor = EzCrColors.reviewedLineBackground()
-        val reviewedGutterColor = EzCrColors.reviewedGutterColor()
+        val pending = HighlightStyle(
+            background = if (drawBackground) EzCrColors.unreviewedLineBackground() else null,
+            gutter = if (drawGutter) unreviewedGutterColor else null,
+            stripe = if (drawStripe) unreviewedGutterColor else null,
+            stripeTooltip = if (drawStripe) EzCrBundle.msg("state.unreviewed") else null,
+            reviewed = false
+        )
+        val reviewed = HighlightStyle(
+            background = if (drawBackground) EzCrColors.reviewedLineBackground() else null,
+            gutter = if (drawGutter) EzCrColors.reviewedGutterColor() else null,
+            stripe = null,
+            stripeTooltip = null,
+            reviewed = true
+        )
+        val pendingDeletion = pending.copy(
+            background = null,
+            stripeTooltip = if (drawStripe) EzCrBundle.msg("state.deleted.unreviewed") else null
+        )
+        val reviewedDeletion = reviewed.copy(background = null)
+
+        fun updateRange(start: Int, end: Int, layer: Int, style: HighlightStyle, hunk: DiffHunk) {
+            if (style.background == null && style.gutter == null && style.stripe == null) return
+            val existing = unused[HighlightKey(start, end, layer, style)]?.removeFirstOrNull()
+            if (existing != null) {
+                (existing.marker.lineMarkerRenderer as? EzCrGutterRenderer)?.updateSnapshot(project, file, snapshot, hunk)
+                active.add(existing)
+                return
+            }
+
+            val attrs = style.background?.let { TextAttributes().apply { backgroundColor = it } }
+            val marker = markup.addRangeHighlighter(start, end, layer, attrs, HighlighterTargetArea.LINES_IN_RANGE)
+            if (style.gutter != null) {
+                marker.lineMarkerRenderer = EzCrGutterRenderer(
+                    project, file, snapshot, hunk, style.gutter, hunk.kind == HunkKind.DELETED, style.reviewed
+                )
+            }
+            if (style.stripe != null) {
+                marker.setErrorStripeMarkColor(style.stripe)
+                marker.errorStripeTooltip = style.stripeTooltip
+            }
+            active.add(ReviewHighlight(marker, style))
+        }
 
         for (hunk in snapshot.hunks) {
             if (hunk.kind == HunkKind.DELETED) {
@@ -147,31 +212,8 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
                 val isReviewed = snapshot.deletedHunkReviewed[dKey] == true
                 val anchorLine = hunk.currentStartLine.coerceIn(0, doc.lineCount - 1)
                 val offsets = EditorSelectionHelper.getSafeLineRangeOffsets(doc, anchorLine) ?: continue
-                val markerColor = if (isReviewed) reviewedGutterColor else unreviewedGutterColor
-
-                val hl = markup.addRangeHighlighter(
-                    offsets.first,
-                    offsets.first,
-                    LINE_BG_LAYER + 1,
-                    null,
-                    HighlighterTargetArea.LINES_IN_RANGE
-                )
-                if (drawGutter) {
-                    hl.lineMarkerRenderer = EzCrGutterRenderer(
-                        project = project,
-                        file = file,
-                        snapshot = snapshot,
-                        hunk = hunk,
-                        color = markerColor,
-                        isDeletionTriangle = true,
-                        isReviewed = isReviewed
-                    )
-                }
-                if (drawStripe && !isReviewed) {
-                    hl.setErrorStripeMarkColor(unreviewedGutterColor)
-                    hl.errorStripeTooltip = EzCrBundle.msg("state.deleted.unreviewed")
-                }
-                created.add(hl)
+                val style = if (isReviewed) reviewedDeletion else pendingDeletion
+                updateRange(offsets.first, offsets.first, LINE_BG_LAYER + 1, style, hunk)
                 continue
             }
 
@@ -188,62 +230,32 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
                 }
 
                 if (runState != LineDiffState.BASELINE) {
-                    val isReviewed = runState == LineDiffState.CHANGED_REVIEWED
-                    val bgColor = if (isReviewed) reviewedBgColor else unreviewedBgColor
-                    val gutterColor = if (isReviewed) reviewedGutterColor else unreviewedGutterColor
-
                     val startOffset = doc.getLineStartOffset(runStart)
                     val endOffset = doc.getLineEndOffset(runEndExclusive - 1)
-
-                    val attrs = if (drawBackground) {
-                        TextAttributes().apply { backgroundColor = bgColor }
-                    } else {
-                        null
-                    }
-
-                    val hl = markup.addRangeHighlighter(
-                        startOffset,
-                        endOffset,
-                        LINE_BG_LAYER,
-                        attrs,
-                        HighlighterTargetArea.LINES_IN_RANGE
-                    )
-
-                    if (drawGutter) {
-                        hl.lineMarkerRenderer = EzCrGutterRenderer(
-                            project = project,
-                            file = file,
-                            snapshot = snapshot,
-                            hunk = hunk,
-                            color = gutterColor,
-                            isDeletionTriangle = false,
-                            isReviewed = isReviewed
-                        )
-                    }
-
-                    if (drawStripe && !isReviewed) {
-                        hl.setErrorStripeMarkColor(unreviewedGutterColor)
-                        hl.errorStripeTooltip = EzCrBundle.msg("state.unreviewed")
-                    }
-
-                    created.add(hl)
+                    val style = if (runState == LineDiffState.CHANGED_REVIEWED) reviewed else pending
+                    updateRange(startOffset, endOffset, LINE_BG_LAYER, style, hunk)
                 }
                 runStart = runEndExclusive
             }
         }
 
-        editor.putUserData(HIGHLIGHTERS_KEY, created)
+        // Install replacements before removing obsolete ranges to keep the editor covered during updates.
+        for (highlights in unused.values) {
+            for (highlight in highlights) {
+                markup.removeHighlighter(highlight.marker)
+            }
+        }
+        editor.putUserData(HIGHLIGHTERS_KEY, active)
     }
 
     private fun clearHighlighters(editor: Editor) {
         val existing = editor.getUserData(HIGHLIGHTERS_KEY) ?: return
         val markup = editor.markupModel
-        for (hl in existing) {
-            if (hl.isValid) {
-                markup.removeHighlighter(hl)
+        for (highlight in existing) {
+            if (highlight.marker.isValid) {
+                markup.removeHighlighter(highlight.marker)
             }
         }
-        existing.clear()
         editor.putUserData(HIGHLIGHTERS_KEY, null)
     }
 
@@ -256,14 +268,21 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
     }
 
     private class EzCrGutterRenderer(
-        private val project: Project,
-        private val file: VirtualFile,
-        private val snapshot: FileReviewSnapshot,
-        private val hunk: DiffHunk,
+        private var project: Project,
+        private var file: VirtualFile,
+        private var snapshot: FileReviewSnapshot,
+        private var hunk: DiffHunk,
         private val color: Color,
         private val isDeletionTriangle: Boolean,
         private val isReviewed: Boolean
     ) : ActiveGutterRenderer, LineMarkerRendererEx {
+
+        fun updateSnapshot(project: Project, file: VirtualFile, snapshot: FileReviewSnapshot, hunk: DiffHunk) {
+            this.project = project
+            this.file = file
+            this.snapshot = snapshot
+            this.hunk = hunk
+        }
 
         override fun getPosition(): LineMarkerRendererEx.Position = LineMarkerRendererEx.Position.LEFT
 

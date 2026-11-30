@@ -32,6 +32,7 @@ import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
@@ -77,6 +78,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
 
     private val fullRefreshAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
     private val docUpdateAlarm = Alarm(Alarm.ThreadToUse.POOLED_THREAD, this)
+    private val pendingFileRefreshes = LinkedHashMap<VirtualFile, Document?>()
     private val refreshLock = Any()
     private var refreshQueued = false
 
@@ -147,7 +149,12 @@ class EzCrProjectService(private val project: Project) : Disposable {
                     return path.endsWith("/.gitignore") || path.endsWith("/.git/info/exclude") ||
                         (!path.contains("/.git/") && !path.contains("/.idea/"))
                 }
-                val relevant = events.any { ev ->
+                fun isRegularSave(event: VFileEvent): Boolean = event is VFileContentChangeEvent && event.isFromSave &&
+                    event.file.name != ".gitignore" && event.file.name != ".gitattributes" &&
+                    !event.path.endsWith("/.git/info/exclude")
+
+                val requiresFullRefresh = events.any { ev ->
+                    if (isRegularSave(ev)) return@any false
                     affectsRepository(ev.path) || when (ev) {
                         is VFileMoveEvent -> affectsRepository(ev.oldPath) || affectsRepository(ev.newPath)
                         is VFilePropertyChangeEvent -> ev.propertyName == VirtualFile.PROP_NAME &&
@@ -155,8 +162,15 @@ class EzCrProjectService(private val project: Project) : Disposable {
                         else -> false
                     }
                 }
-                if (relevant) {
+                if (requiresFullRefresh) {
                     scheduleFullRefresh(350)
+                } else {
+                    // Saved editor text uses the same per-file comparison as unsaved edits.
+                    for (event in events) {
+                        if (event is VFileContentChangeEvent && isRegularSave(event) && affectsRepository(event.path)) {
+                            scheduleSingleFileRefresh(event.file)
+                        }
+                    }
                 }
             }
         })
@@ -238,22 +252,23 @@ class EzCrProjectService(private val project: Project) : Disposable {
 
     fun getSnapshotForVirtualFile(file: VirtualFile): FileReviewSnapshot? {
         if (!file.isInLocalFileSystem) return null
-        if (!latestSummary.hasActiveBaseline) return null
-        if (!isComparisonCurrent()) return null
+        synchronized(refreshLock) {
+            if (!latestSummary.hasActiveBaseline || !isComparisonCurrent()) return null
 
-        val path = file.path
-        val matchedRoot = repoBaselines.keys
-            .filter { root -> path.startsWith("$root/") }
-            .maxByOrNull { it.length }
-        if (matchedRoot != null) {
-            val relPath = path.substring(matchedRoot.length + 1)
-            return snapshotMap[fileKey(matchedRoot, relPath)]?.takeIf { isLive(it) }
+            val path = file.path
+            val matchedRoot = repoBaselines.keys
+                .filter { root -> path.startsWith("$root/") }
+                .maxByOrNull { it.length }
+            if (matchedRoot != null) {
+                val relPath = path.substring(matchedRoot.length + 1)
+                return snapshotMap[fileKey(matchedRoot, relPath)]?.takeIf { isLive(it) }
+            }
         }
 
         val gitService = EzCrGitService.getInstance(project)
         val repo = gitService.findRepositoryForFile(file) ?: return null
         val relPath = VfsUtilCore.getRelativePath(file, repo.root, '/') ?: return null
-        return snapshotMap[fileKey(repo.root.path, relPath)]?.takeIf { isLive(it) }
+        return synchronized(refreshLock) { snapshotMap[fileKey(repo.root.path, relPath)]?.takeIf { isLive(it) } }
     }
 
     private fun isLive(snapshot: FileReviewSnapshot): Boolean {
@@ -311,14 +326,22 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
     }
 
-    private fun scheduleSingleFileRefresh(vf: VirtualFile, doc: Document) {
-        if (project.isDisposed) return
-        docUpdateAlarm.cancelAllRequests()
-        docUpdateAlarm.addRequest({
-            if (!project.isDisposed) {
-                bgExecutor.submit { refreshSingleVirtualFileInternal(vf, doc) }
-            }
-        }, 120)
+    private fun scheduleSingleFileRefresh(vf: VirtualFile, doc: Document? = null) {
+        synchronized(pendingFileRefreshes) {
+            if (project.isDisposed) return
+            pendingFileRefreshes[vf] = doc
+            docUpdateAlarm.cancelAllRequests()
+            docUpdateAlarm.addRequest({
+                val pending = synchronized(pendingFileRefreshes) {
+                    pendingFileRefreshes.toMap().also { pendingFileRefreshes.clear() }
+                }
+                if (pending.isNotEmpty() && !project.isDisposed) {
+                    bgExecutor.submit {
+                        for ((file, document) in pending) refreshSingleVirtualFileInternal(file, document)
+                    }
+                }
+            }, 120)
+        }
     }
 
     fun setLinesReviewed(file: VirtualFile, selectedLines: Set<Int>, reviewed: Boolean) {
@@ -745,7 +768,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
     }
 
     private fun refreshSingleVirtualFileInternal(vf: VirtualFile, docHint: Document? = null) {
-        if (project.isDisposed || vf.fileType.isBinary) return
+        if (project.isDisposed || !vf.isValid || vf.fileType.isBinary) return
         val generation = refreshGeneration
         if (publishedGeneration != generation) return
 

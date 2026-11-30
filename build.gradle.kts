@@ -54,6 +54,11 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.2</h3>
+            <ul>
+                <li>Keep unchanged Review backgrounds and gutter markers visible while editing and refreshing comparisons.</li>
+                <li>Refresh only the affected files when the editor saves ordinary changes.</li>
+            </ul>
             <h3>0.3.1</h3>
             <ul>
                 <li>Locate the current editor file in the EzCR list or directory tree.</li>
