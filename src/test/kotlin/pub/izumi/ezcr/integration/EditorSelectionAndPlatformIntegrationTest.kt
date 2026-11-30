@@ -1,14 +1,18 @@
 package pub.izumi.ezcr.integration
 
+import com.intellij.icons.AllIcons
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.Separator
+import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
@@ -26,6 +30,7 @@ import com.intellij.openapi.vcs.VcsDirectoryMapping
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.SimpleColoredComponent
 import com.intellij.vcs.log.CommitId
 import com.intellij.vcs.log.VcsCommitMetadata
 import com.intellij.vcs.log.VcsFullCommitDetails
@@ -424,25 +429,66 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 assertEquals("默认项目 ▾", toolWindowPanel.projectButton.text)
                 assertEquals("feat/vip-discount → origin/release-v2", toolWindowPanel.branchPairLabel.text)
 
+                val header = toolWindowPanel.projectButton.parent
+                val toolbar = header.components.single { it is ActionToolbar } as ActionToolbar
+                val toolbarActions = toolbar.actionGroup.getChildren(null)
+                val locateAction = toolbarActions.single { it.templatePresentation.icon == AllIcons.General.Locate }
+                val eyeAction = ActionManager.getInstance().getAction("EzCR.ToggleReviewHighlighting") as ToggleAction
+                assertTrue(eyeAction in toolbarActions)
+                val toolbarDataContext = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).build()
+                fun updateToolbarAction(action: AnAction): AnActionEvent = AnActionEvent.createEvent(
+                    action, toolbarDataContext, null, "EzCR.ToolWindowToolbar", ActionUiKind.TOOLBAR, null
+                ).also(action::update)
+
+                val editorManager = FileEditorManager.getInstance(project)
+                val listLocateEvent = updateToolbarAction(locateAction)
+                assertTrue(listLocateEvent.presentation.isEnabled)
+                locateAction.actionPerformed(listLocateEvent)
+                assertEquals(listOf(orderFile.name), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
+
+                fun reviewHighlights() = editor.markupModel.allHighlighters.filter {
+                    it.getTextAttributes(editor.colorsScheme)?.backgroundColor == EzCrColors.unreviewedLineBackground()
+                }
+                val visibleHighlights = reviewHighlights()
+                assertTrue(visibleHighlights.any { it.lineMarkerRenderer != null })
+                val summaryBeforeToggle = coordinator.getLatestSummary()
+                val hideMarks = updateToolbarAction(eyeAction)
+                assertTrue(eyeAction.isSelected(hideMarks))
+                eyeAction.actionPerformed(hideMarks)
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                assertTrue(reviewHighlights().isEmpty())
+                assertTrue(visibleHighlights.none { it.isValid })
+                assertTrue(coordinator.isComparisonCurrent())
+                assertSame(summaryBeforeToggle, coordinator.getLatestSummary())
+                assertEquals(listOf(orderFile.name), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
+
+                val showMarks = updateToolbarAction(eyeAction)
+                assertFalse(eyeAction.isSelected(showMarks))
+                assertEquals("显示编辑器 Review 标记", showMarks.presentation.text)
+                eyeAction.actionPerformed(showMarks)
+                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                assertTrue(reviewHighlights().any { it.lineMarkerRenderer != null })
+
                 // Select `web/.gitignore` in List mode and switch to Tree mode
                 val webIndex = (0 until toolWindowPanel.fileList.model.size).first {
                     toolWindowPanel.fileList.model.getElementAt(it).relativePath == "web/.gitignore"
                 }
                 toolWindowPanel.fileList.selectedIndex = webIndex
 
-                val header = toolWindowPanel.projectButton.parent
-                val toolbar = header.components.single { it is ActionToolbar }
                 assertFalse(header.components.any { it is JProgressBar })
                 val labels = header.components.filterIsInstance<JLabel>()
-                val summaryText = EzCrBundle.msg("tw.summary.progress", summary.reviewedUnits, summary.totalUnits,
-                    summary.progressPercent, summary.reviewedFiles, summary.totalFiles)
+                val summaryText = "已审 0/${summary.totalUnits} 行 · 0/${summary.totalFiles} 个文件"
                 val reviewLabel = labels.single { it.text == summaryText }
                 val refresh = project.messageBus.syncPublisher(EzCrRefreshListener.TOPIC)
+                val projectButton = toolWindowPanel.projectButton
+                val branchPairLabel = toolWindowPanel.branchPairLabel
                 for ((width, height) in listOf(1280 to 200, 320 to 800, 1280 to 200)) {
                     toolWindowPanel.setSize(JBUI.size(width, height))
                     layoutChildren(toolWindowPanel)
                     val stacked = width == 320
-                    assertEquals(stacked, toolbar.y >= toolWindowPanel.projectButton.bounds.maxY)
+                    assertEquals(stacked, toolbar.component.y >= projectButton.bounds.maxY)
+                    assertEquals(projectButton.bounds.centerY, branchPairLabel.bounds.centerY, 1.0)
+                    assertTrue(projectButton.bounds.maxX <= branchPairLabel.x)
                     for (control in header.components.filter { it.isVisible }) {
                         assertTrue(control.width > 0 && control.x >= 0 && control.bounds.maxX <= header.width)
                     }
@@ -466,6 +512,11 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 toolWindowPanel.switchViewMode(FileListViewMode.TREE)
                 assertEquals(FileListViewMode.TREE, toolWindowPanel.currentViewMode)
+                assertFalse(reviewLabel.isVisible)
+                refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel, 2, 4))
+                assertTrue(labels.any { it.isVisible && it.text == EzCrBundle.msg("tw.refresh.files", 2, 4) })
+                refresh.onRefreshProgressChanged(null)
+                assertFalse(reviewLabel.isVisible)
                 assertEquals(FileListViewMode.TREE, EzCrPreferences.getInstance().currentState.fileListViewMode)
                 assertTrue("Switching view mode must not trigger a Git re-diff", coordinator.isComparisonCurrent())
 
@@ -478,10 +529,13 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 assertEquals(1, webDirData.totalFiles)
                 assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
 
-                // Tree cell renderer renders both DirectoryNode and FileNode cleanly
+                // The directory and its file use the same compact count in Tree mode.
                 val renderer = toolWindowPanel.fileTree.cellRenderer
-                renderer.getTreeCellRendererComponent(toolWindowPanel.fileTree, webDirNode, false, true, false, 0, false)
-                renderer.getTreeCellRendererComponent(
+                val directoryCell = renderer.getTreeCellRendererComponent(
+                    toolWindowPanel.fileTree, webDirNode, false, true, false, 0, false
+                ) as SimpleColoredComponent
+                assertTrue(directoryCell.getCharSequence(false).contains("[0/1]"))
+                val fileCell = renderer.getTreeCellRendererComponent(
                     toolWindowPanel.fileTree,
                     webDirNode.getChildAt(0),
                     true,
@@ -489,13 +543,24 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                     true,
                     1,
                     true
-                )
+                ) as SimpleColoredComponent
+                assertTrue(fileCell.getCharSequence(false).contains("[0/1]"))
 
                 // Collapse & expand all directories
                 val webDirPath = TreePath(webDirNode.path)
                 assertTrue(toolWindowPanel.fileTree.isExpanded(webDirPath))
                 toolWindowPanel.collapseAllTreeDirectories()
                 assertFalse(toolWindowPanel.fileTree.isExpanded(webDirPath))
+                editorManager.openFile(cleanVf, true)
+                assertFalse(updateToolbarAction(locateAction).presentation.isEnabled)
+                val webFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(File(web, ".gitignore"))!!
+                editorManager.openFile(webFile, true)
+                val treeLocateEvent = updateToolbarAction(locateAction)
+                assertTrue(treeLocateEvent.presentation.isEnabled)
+                locateAction.actionPerformed(treeLocateEvent)
+                assertEquals(webDirPath.pathByAddingChild(webDirNode.getChildAt(0)), toolWindowPanel.fileTree.selectionPath)
+                assertTrue(toolWindowPanel.fileTree.isExpanded(webDirPath))
+                toolWindowPanel.collapseAllTreeDirectories()
                 toolWindowPanel.expandAllTreeDirectories()
                 assertTrue(toolWindowPanel.fileTree.isExpanded(webDirPath))
 
@@ -505,9 +570,12 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 toolWindowPanel.switchViewMode(FileListViewMode.LIST)
                 assertEquals(FileListViewMode.LIST, toolWindowPanel.currentViewMode)
+                assertTrue(reviewLabel.isVisible)
+                assertEquals(summaryText, reviewLabel.text)
                 assertEquals(FileListViewMode.LIST, EzCrPreferences.getInstance().currentState.fileListViewMode)
                 assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
             } finally {
+                EzCrPreferences.getInstance().setHighlightingEnabled(originalPreferences.highlightingEnabled)
                 EzCrPreferences.getInstance().setFileListViewMode(FileListViewMode.LIST)
                 Disposer.dispose(toolWindowPanel)
             }

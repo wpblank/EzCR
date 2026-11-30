@@ -25,11 +25,7 @@ import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
-import com.intellij.openapi.progress.EmptyProgressIndicator
 import com.intellij.openapi.progress.ProcessCanceledException
-import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.ProgressManager
-import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -41,7 +37,6 @@ import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.util.Alarm
 import com.intellij.util.concurrency.AppExecutorUtil
-import git4idea.fetch.GitFetchSupport
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryChangeListener
 import org.jetbrains.annotations.TestOnly
@@ -94,9 +89,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
     @Volatile
     var refreshProgress: BaselineRefreshProgress? = null
         private set
-
-    private var fetchIndicator: ProgressIndicator? = null
-    val isFetching: Boolean get() = fetchIndicator != null
 
     // Keyed by "$repoRootPath::$relativePath"
     private val snapshotMap = ConcurrentHashMap<String, FileReviewSnapshot>()
@@ -442,31 +434,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
             state.clearScope(state.buildScopeId(entry.repoRoot, entry.localBranch, entry.baseline.scopeKey()))
             runFullRefreshInternal()
         }
-    }
-
-    fun fetchOrCancelRemoteBranches() {
-        fetchIndicator?.let {
-            it.cancel()
-            return
-        }
-        val repos = EzCrGitService.getInstance(project).getRepositories()
-        if (repos.isEmpty()) return
-
-        val task = object : Task.Backgroundable(project, EzCrBundle.msg("tw.fetchRemote"), true) {
-            override fun run(indicator: ProgressIndicator) {
-                val result = GitFetchSupport.fetchSupport(project).fetchDefaultRemote(repos)
-                indicator.checkCanceled()
-                scheduleFullRefresh(50)
-                if (result.showNotificationIfFailed()) notifyInfo(EzCrBundle.msg("tw.fetchDone"))
-            }
-
-            override fun onFinished() {
-                fetchIndicator = null
-            }
-        }
-        val indicator = EmptyProgressIndicator()
-        fetchIndicator = indicator
-        ProgressManager.getInstance().runProcessWithProgressAsynchronously(task, indicator)
     }
 
     fun navigateUnreviewed(currentEditor: Editor?, forward: Boolean) {
@@ -1005,7 +972,6 @@ class EzCrProjectService(private val project: Project) : Disposable {
     }
 
     override fun dispose() {
-        fetchIndicator?.cancel()
         snapshotMap.clear()
         repoBaselines.clear()
         bgExecutor.shutdownNow()

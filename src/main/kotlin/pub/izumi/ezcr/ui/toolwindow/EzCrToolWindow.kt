@@ -11,6 +11,9 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
@@ -50,6 +53,7 @@ import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
+import java.awt.Dimension
 import java.awt.Font
 import java.awt.Point
 import java.awt.event.KeyAdapter
@@ -106,7 +110,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     private var displayedProject: ReviewProject? = null
     private var displayedSummary = EzCrProjectService.getInstance(project).getLatestSummary()
 
-    internal val projectButton = JButton().apply {
+    internal val projectButton = object : JButton() {
+        override fun getPreferredSize(): Dimension {
+            val preferred = super.getPreferredSize()
+            return if (compactHeader && branchPairLabel.isVisible) {
+                Dimension(minOf(preferred.width, JBUI.scale(144)), preferred.height)
+            } else {
+                preferred
+            }
+        }
+    }.apply {
         isFocusable = false
         addActionListener { showProjectMenu(this) }
     }
@@ -155,12 +168,21 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 applyViewMode(mode)
             }
 
+            override fun onEditorHighlightingChanged() {
+                actionToolbar.updateActionsAsync()
+            }
+
             override fun onReviewSummaryUpdated() {
                 rebuildView()
             }
 
             override fun onSettingsChanged() {
                 rebuildView()
+            }
+        })
+        connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun selectionChanged(event: FileEditorManagerEvent) {
+                actionToolbar.updateActionsAsync()
             }
         })
         connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener(::renderRefreshProgress))
@@ -203,8 +225,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
 
         if (compactHeader) {
-            row(projectButton)
-            row(branchPairLabel)
+            row(projectButton, branchPairLabel)
             row(toolbar)
         } else {
             row(projectButton, branchPairLabel, toolbar)
@@ -232,20 +253,23 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         })
 
         group.add(object : AnAction(
-            { EzCrBundle.msg("tw.fetchRemote") },
-            AllIcons.Vcs.Fetch
+            { EzCrBundle.msg("tw.locateCurrentFile") },
+            AllIcons.General.Locate
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
             override fun update(e: AnActionEvent) {
-                val fetching = EzCrProjectService.getInstance(project).isFetching
-                e.presentation.text = EzCrBundle.msg(if (fetching) "tw.fetchRunning" else "tw.fetchRemote")
-                e.presentation.icon = if (fetching) AnimatedIcon.Default.INSTANCE else AllIcons.Vcs.Fetch
+                e.presentation.text = EzCrBundle.msg("tw.locateCurrentFile")
+                e.presentation.description = EzCrBundle.msg("tw.locateCurrentFile.desc")
+                e.presentation.isEnabled = currentEditorSnapshotInView() != null
             }
 
             override fun actionPerformed(e: AnActionEvent) {
-                EzCrProjectService.getInstance(project).fetchOrCancelRemoteBranches()
+                currentEditorSnapshotInView()?.let(::locateFile)
             }
         })
+
+        group.add(ActionManager.getInstance().getAction("EzCR.ToggleReviewHighlighting"))
 
         group.add(object : ToggleAction(
             { EzCrBundle.msg("tw.filterUnreviewed") },
@@ -430,6 +454,34 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         return when (currentViewMode) {
             FileListViewMode.LIST -> fileList.selectedValuesList
             FileListViewMode.TREE -> getSelectedTreeSnapshots()
+        }
+    }
+
+    private fun currentEditorSnapshotInView(): FileReviewSnapshot? {
+        if (!displayedSummary.hasActiveBaseline || !displayedSummary.baselineValid) return null
+        val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull() ?: return null
+        val snapshot = EzCrProjectService.getInstance(project).getSnapshotForVirtualFile(file) ?: return null
+        if (filterUnreviewedOnly && snapshot.isFullyReviewed) return null
+        if (displayedProject?.repoRoot?.let { it != snapshot.repoRootPath } == true) return null
+        return snapshot
+    }
+
+    private fun locateFile(snapshot: FileReviewSnapshot) {
+        val key = EzCrFileTreeBuilder.snapshotKey(snapshot)
+        when (currentViewMode) {
+            FileListViewMode.LIST -> {
+                val index = (0 until listModel.size).firstOrNull {
+                    EzCrFileTreeBuilder.snapshotKey(listModel.getElementAt(it)) == key
+                } ?: return
+                fileList.selectedIndex = index
+                fileList.ensureIndexIsVisible(index)
+            }
+            FileListViewMode.TREE -> {
+                val root = treeModel.root as DefaultMutableTreeNode
+                val path = EzCrFileTreeBuilder.findPathsByKeys(root, setOf(key)).firstOrNull() ?: return
+                fileTree.scrollPathToVisible(path)
+                fileTree.selectionPath = path
+            }
         }
     }
 
@@ -694,7 +746,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     ) {
         try {
             rebuildViewContent(overrideSelectedFileKeys, revealSelectedFilesInTree)
-            summaryLabel.toolTipText = summaryLabel.text
+            summaryLabel.toolTipText = summaryLabel.text.takeIf(String::isNotEmpty)
+            renderRefreshProgress(EzCrProjectService.getInstance(project).refreshProgress)
         } finally {
             actionToolbar.updateActionsAsync()
         }
@@ -732,8 +785,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         branchPairLabel.toolTipText = entry?.let {
             EzCrBundle.msg("projects.pairHint", it.localBranch, it.baseline.labelAt(summary.baseCommitShort))
         }
-        renderRefreshProgress(service.refreshProgress)
-
         if (!service.isComparisonCurrent()) {
             summaryLabel.text = ""
             clearViews("")
@@ -770,26 +821,14 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             return
         }
 
-        if (summary.unreviewedUnits == 0) {
-            summaryLabel.text = EzCrBundle.msg(
-                "tw.summary.allDone",
-                summary.totalUnits,
-                summary.totalFiles
-            )
-            summaryLabel.foreground = EzCrColors.BADGE_REVIEWED_FG
+        val reviewProgress = if (currentViewMode == FileListViewMode.LIST) {
+            EzCrBundle.msg("tw.summary.progress", summary.reviewedUnits, summary.totalUnits, summary.reviewedFiles, summary.totalFiles)
         } else {
-            summaryLabel.text = EzCrBundle.msg(
-                "tw.summary.progress",
-                summary.reviewedUnits,
-                summary.totalUnits,
-                summary.progressPercent,
-                summary.reviewedFiles,
-                summary.totalFiles
-            )
-            summaryLabel.foreground = JBColor.foreground()
+            null
         }
-
-        if (missing.isNotEmpty()) summaryLabel.text += " · ${EzCrBundle.msg("projects.unresolved", missing)}"
+        val unresolved = missing.takeIf(String::isNotEmpty)?.let { EzCrBundle.msg("projects.unresolved", it) }
+        summaryLabel.text = listOfNotNull(reviewProgress, unresolved).joinToString(" · ")
+        summaryLabel.foreground = if (summary.unreviewedUnits == 0) EzCrColors.BADGE_REVIEWED_FG else JBColor.foreground()
 
         val visibleFiles = if (filterUnreviewedOnly) {
             summary.files.filter { !it.isFullyReviewed }
@@ -899,7 +938,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
 
     private fun renderRefreshProgress(progress: BaselineRefreshProgress?) {
-        summaryLabel.isVisible = progress == null
+        summaryLabel.isVisible = progress == null && summaryLabel.text.isNotEmpty()
         refreshLabel.isVisible = progress != null
         if (progress == null) return
 
@@ -925,7 +964,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         ) {
             if (value == null) return
             ipad = JBUI.insets(3, 8)
-            appendFileSnapshotPresentation(value, selected, showParentDir = true)
+            appendFileSnapshotPresentation(value, selected, FileListViewMode.LIST)
         }
     }
 
@@ -960,7 +999,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                         )
                     } else {
                         append(
-                            "  [${EzCrBundle.msg("tw.file.pendingBadge", data.reviewedUnits, data.totalUnits)}]",
+                            "  [${EzCrBundle.msg("tw.tree.pendingBadge", data.reviewedUnits, data.totalUnits)}]",
                             SimpleTextAttributes(
                                 SimpleTextAttributes.STYLE_BOLD,
                                 if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
@@ -970,7 +1009,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 }
                 is EzCrTreeNodeData.FileNode -> {
                     icon = fileIconFor(data.fileName)
-                    appendFileSnapshotPresentation(data.snapshot, selected, showParentDir = false)
+                    appendFileSnapshotPresentation(data.snapshot, selected, FileListViewMode.TREE)
                 }
                 else -> {}
             }
@@ -986,7 +1025,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 private fun SimpleColoredComponent.appendFileSnapshotPresentation(
     value: FileReviewSnapshot,
     selected: Boolean,
-    showParentDir: Boolean
+    viewMode: FileListViewMode
 ) {
     val (symbol, symbolColor) = when {
         value.isFullyReviewed -> "✓ " to EzCrColors.BADGE_REVIEWED_FG
@@ -1030,8 +1069,9 @@ private fun SimpleColoredComponent.appendFileSnapshotPresentation(
             )
         }
         else -> {
+            val badgeKey = if (viewMode == FileListViewMode.TREE) "tw.tree.pendingBadge" else "tw.file.pendingBadge"
             append(
-                "[${EzCrBundle.msg("tw.file.pendingBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
+                "[${EzCrBundle.msg(badgeKey, value.reviewedUnits, value.totalReviewableUnits)}]",
                 SimpleTextAttributes(
                     SimpleTextAttributes.STYLE_BOLD,
                     if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
@@ -1040,7 +1080,7 @@ private fun SimpleColoredComponent.appendFileSnapshotPresentation(
         }
     }
 
-    if (showParentDir && parentDir.isNotEmpty()) {
+    if (viewMode == FileListViewMode.LIST && parentDir.isNotEmpty()) {
         append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
     }
 

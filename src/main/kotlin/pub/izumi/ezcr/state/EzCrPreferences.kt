@@ -58,6 +58,12 @@ class EzCrPreferences : PersistentStateComponent<EzCrPreferences.StateBean> {
         ApplicationManager.getApplication().messageBus.syncPublisher(EzCrChangeListener.TOPIC).onFileListViewModeChanged(mode)
     }
 
+    fun setHighlightingEnabled(enabled: Boolean) {
+        if (currentState.highlightingEnabled == enabled) return
+        currentState = currentState.copy(highlightingEnabled = enabled)
+        ApplicationManager.getApplication().messageBus.syncPublisher(EzCrChangeListener.TOPIC).onEditorHighlightingChanged()
+    }
+
     companion object {
         fun getInstance(): EzCrPreferences = service()
     }

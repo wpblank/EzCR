@@ -54,6 +54,13 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.1</h3>
+            <ul>
+                <li>Locate the current editor file in the EzCR list or directory tree.</li>
+                <li>Show or hide editor Review markers from the tool window while keeping Review progress active.</li>
+                <li>Keep the project and baseline together in narrow sidebars and simplify Review counts in both views.</li>
+                <li>Use the IDE's Git Fetch to update remote refs. Refresh the comparison from the EzCR toolbar.</li>
+            </ul>
             <h3>0.3.0</h3>
             <ul>
                 <li>Follow a baseline branch or pin a commit, including historical commits without a branch label.</li>

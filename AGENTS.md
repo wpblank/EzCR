@@ -23,7 +23,7 @@
 ### 核心设计原则（不可违背）
 - **只读访问 Git**：
   - 项目与基线绑定、已审记录保存在项目的 `.idea/ezcr.xml`。界面、配色与对比偏好保存在 IDE 配置目录的 `options/ezcr.xml`。两个作用域均由 IntelliJ 持久化组件读写。
-  - `EzCrGitService` 只能执行只读 Git 命令（`for-each-ref`、`diff`、`ls-files`、`check-ignore`、`cat-file`），且 `git diff` 必须携带 `-c diff.autoRefreshIndex=false` 以避免刷新 `.git/index`（唯一的远程网络动作是由用户显式触发的 `GitFetchSupport.fetchDefaultRemote`）。
+  - `EzCrGitService` 只能执行只读 Git 命令（`for-each-ref`、`diff`、`ls-files`、`check-ignore`、`cat-file`），且 `git diff` 必须携带 `-c diff.autoRefreshIndex=false` 以避免刷新 `.git/index`。通过 IDE 自带的 Git 功能更新远端跟踪分支。
 - **抗行号偏移与 Rebase 迁移**：
   - 已审行锚点为 `LineAnchorKey(hunkBaseStartLine, contentHash, occurrenceInHunk)`（序列化格式 `L:<baseLine>:<occ>:<sha256_16>`），删除块锚点为 `DeletionAnchorKey(hunkBaseStartLine, deletedContentHash)`（格式 `D:<baseLine>:<sha256_16>`）。
   - 在文件其他位置增删代码不会使已审行失效；修改已审行自身内容会自动重置为未审；当基线分支对应的上游文件 blob 变化时，通过 `LineReviewDiffEngine.migrateKeysOnBaseChange` 尽量迁移未改动的已审记录。

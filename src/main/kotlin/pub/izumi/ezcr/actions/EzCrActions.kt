@@ -1,5 +1,6 @@
 package pub.izumi.ezcr.actions
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -296,24 +297,26 @@ class CompareFileWithBaseAction : AnAction(), DumbAware {
 /**
  * Toggle editor review line highlighting on/off without clearing saved review progress.
  */
-class ToggleReviewHighlightingAction : ToggleAction(), DumbAware {
+class ToggleReviewHighlightingAction : ToggleAction(
+    { EzCrBundle.msg("action.toggleHighlight.text") },
+    AllIcons.Actions.Show
+), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
         super.update(e)
-        e.presentation.text = EzCrBundle.msg("action.toggleHighlight.text")
+        val textKey = if (e.isFromActionToolbar) {
+            if (isSelected(e)) "tw.editorMarks.hide" else "tw.editorMarks.show"
+        } else {
+            "action.toggleHighlight.text"
+        }
+        e.presentation.text = EzCrBundle.msg(textKey)
         e.presentation.description = EzCrBundle.msg("action.toggleHighlight.desc")
     }
 
-    override fun isSelected(e: AnActionEvent): Boolean {
-        if (e.project == null) return true
-        return EzCrPreferences.getInstance().currentState.highlightingEnabled
-    }
+    override fun isSelected(e: AnActionEvent): Boolean = EzCrPreferences.getInstance().currentState.highlightingEnabled
 
     override fun setSelected(e: AnActionEvent, state: Boolean) {
-        if (e.project == null) return
-        EzCrPreferences.getInstance().updateSettings {
-            it.highlightingEnabled = state
-        }
+        EzCrPreferences.getInstance().setHighlightingEnabled(state)
     }
 }

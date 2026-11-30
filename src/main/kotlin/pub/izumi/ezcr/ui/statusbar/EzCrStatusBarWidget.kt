@@ -1,5 +1,6 @@
 package pub.izumi.ezcr.ui.statusbar
 
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
@@ -19,7 +20,6 @@ import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
-import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 
@@ -80,14 +80,12 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
             }
         }
         val summary = service.getLatestSummary()
-        val settings = EzCrPreferences.getInstance().currentState
 
         val text = when {
             !summary.hasGitRepo -> EzCrBundle.msg("status.noGit")
             !summary.hasActiveBaseline -> EzCrBundle.msg("status.noBaseline")
             summary.unresolvedProjects.isNotEmpty() ->
                 EzCrBundle.msg("projects.unresolved", summary.unresolvedProjects.joinToString())
-            !settings.highlightingEnabled -> EzCrBundle.msg("status.off", summary.projectLabel)
             summary.totalUnits == 0 -> EzCrBundle.msg("status.clean", summary.projectLabel)
             summary.unreviewedUnits == 0 -> EzCrBundle.msg("status.allReviewed", summary.projectLabel, summary.totalUnits)
             else -> EzCrBundle.msg("status.pending", summary.projectLabel, summary.unreviewedUnits)
@@ -124,13 +122,7 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
         group.add(branchSubmenu)
 
         if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
-            group.add(object : AnAction(EzCrBundle.msg("action.toggleHighlight.text")) {
-                override fun actionPerformed(e: AnActionEvent) {
-                    EzCrPreferences.getInstance().updateSettings {
-                        it.highlightingEnabled = !it.highlightingEnabled
-                    }
-                }
-            })
+            group.add(ActionManager.getInstance().getAction("EzCR.ToggleReviewHighlighting"))
             group.add(object : AnAction(EzCrBundle.msg("tw.refresh")) {
                 override fun actionPerformed(e: AnActionEvent) {
                     EzCrProjectService.getInstance(project).scheduleFullRefresh(10)

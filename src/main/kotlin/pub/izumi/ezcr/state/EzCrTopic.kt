@@ -13,6 +13,7 @@ interface EzCrChangeListener {
     fun onFileSnapshotUpdated(repoRootPath: String, relativePath: String) {}
     fun onSettingsChanged() {}
     fun onFileListViewModeChanged(mode: FileListViewMode) {}
+    fun onEditorHighlightingChanged() {}
     fun onProjectNamesChanged() {}
 
     companion object {

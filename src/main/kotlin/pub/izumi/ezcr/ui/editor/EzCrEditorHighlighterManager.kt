@@ -1,6 +1,8 @@
 package pub.izumi.ezcr.ui.editor
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
@@ -25,6 +27,7 @@ import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
+import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.EzCrColors
 import java.awt.Color
@@ -75,6 +78,12 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
                 clearHighlighters(event.editor)
             }
         }, this)
+
+        project.messageBus.connect(this).subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+            override fun onEditorHighlightingChanged() {
+                ApplicationManager.getApplication().invokeLater(::refreshAllEditors, ModalityState.any())
+            }
+        })
 
         refreshAllEditors()
     }
