@@ -58,6 +58,7 @@ import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
 import pub.izumi.ezcr.state.ReviewProject
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
 import java.io.File
@@ -120,7 +121,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             initialized = true
         }
 
-        EzCrBundle.configuredLanguage = EzCrSettingsService.getInstance(project).currentState.language
+        EzCrBundle.configuredLanguage = EzCrPreferences.getInstance().currentState.language
         EzCrEditorHighlighterManager.getInstance(project).install()
 
         val conn = project.messageBus.connect(this)
@@ -604,7 +605,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         if (project.isDisposed) return
         try {
             val projectSettings = EzCrSettingsService.getInstance(project)
-            val settings = projectSettings.currentState
+            val settings = EzCrPreferences.getInstance().currentState
             val ignoreTrimWhitespace = settings.ignoreTrimWhitespace
             val includeUntracked = settings.includeUntrackedFiles
             val gitService = EzCrGitService.getInstance(project)
@@ -654,7 +655,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
                 val candidatePaths = changedEntries.values.flatMapTo(mutableSetOf()) { entry ->
                     listOfNotNull(entry.relativePath, entry.oldRelativePath)
                 }
-                val ignoredPaths = gitService.findIgnoredPaths(repo.root, candidatePaths)
+                val ignoredPaths = gitService.findExcludedReviewPaths(repo.root, candidatePaths)
                 pending[baseline] = changedEntries.values.mapNotNull { it.excludingIgnoredPaths(ignoredPaths) }
             }
 
@@ -779,12 +780,11 @@ class EzCrProjectService(private val project: Project) : Disposable {
         if (project.isDisposed || vf.fileType.isBinary) return
         val generation = refreshGeneration
         if (publishedGeneration != generation) return
-        val settingsService = EzCrSettingsService.getInstance(project)
 
         val gitService = EzCrGitService.getInstance(project)
         val repo = gitService.findRepositoryForFile(vf) ?: return
         val relPath = VfsUtilCore.getRelativePath(vf, repo.root, '/') ?: return
-        val settings = settingsService.currentState
+        val settings = EzCrPreferences.getInstance().currentState
         val baseline = repoBaselines[repo.root.path] ?: return
 
         if (baseline.localBranchOrHead != repo.currentBranchName) return
@@ -794,7 +794,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         val entry = if (settings.includeUntrackedFiles || existingSnap?.changeType == FileChangeType.DELETED ||
             relPath in gitService.findTrackedPaths(repo.root, listOf(relPath))
         ) {
-            val ignoredPaths = gitService.findIgnoredPaths(repo.root, setOfNotNull(relPath, existingSnap?.oldRelativePath))
+            val ignoredPaths = gitService.findExcludedReviewPaths(repo.root, setOfNotNull(relPath, existingSnap?.oldRelativePath))
             EzCrGitService.RawChangedFile(
                 relativePath = relPath,
                 oldRelativePath = existingSnap?.oldRelativePath,

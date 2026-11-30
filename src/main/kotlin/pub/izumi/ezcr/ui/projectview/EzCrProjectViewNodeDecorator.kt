@@ -9,7 +9,7 @@ import com.intellij.ui.SimpleTextAttributes
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
-import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.EzCrColors
 import java.util.Collections
 import java.util.WeakHashMap
@@ -31,7 +31,7 @@ class EzCrProjectViewNodeDecorator : ProjectViewNodeDecorator {
 
         ensureSubscribed(project)
 
-        if (!EzCrSettingsService.getInstance(project).currentState.decorateProjectTree) return
+        if (!EzCrPreferences.getInstance().currentState.decorateProjectTree) return
 
         val vf = node.virtualFile ?: return
         if (vf.isDirectory) return

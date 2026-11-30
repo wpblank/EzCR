@@ -25,7 +25,7 @@ import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
-import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.EzCrColors
 import java.awt.Color
 import java.awt.Graphics
@@ -108,7 +108,7 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         val kind = editor.editorKind
         if (kind == EditorKind.CONSOLE || kind == EditorKind.PREVIEW) return
 
-        val settings = EzCrSettingsService.getInstance(project).currentState
+        val settings = EzCrPreferences.getInstance().currentState
         if (!settings.highlightingEnabled) return
 
         val file = FileDocumentManager.getInstance().getFile(editor.document) ?: return
@@ -126,10 +126,10 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         val drawGutter = settings.showGutterMarkers
         val drawStripe = settings.showScrollbarStripes
 
-        val unreviewedBgColor = EzCrColors.unreviewedLineBackground(project)
-        val unreviewedGutterColor = EzCrColors.unreviewedGutterColor(project)
-        val reviewedBgColor = EzCrColors.reviewedLineBackground(project)
-        val reviewedGutterColor = EzCrColors.reviewedGutterColor(project)
+        val unreviewedBgColor = EzCrColors.unreviewedLineBackground()
+        val unreviewedGutterColor = EzCrColors.unreviewedGutterColor()
+        val reviewedBgColor = EzCrColors.reviewedLineBackground()
+        val reviewedGutterColor = EzCrColors.reviewedGutterColor()
 
         for (hunk in snapshot.hunks) {
             if (hunk.kind == HunkKind.DELETED) {

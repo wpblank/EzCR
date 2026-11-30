@@ -141,7 +141,7 @@ object EzCrBundle {
         "tw.releaseSelectedFiles" to "释放选中文件 Review",
         "tw.clearAll" to "清空当前基线全部 Review 记录",
         "tw.clearAll.confirm.title" to "确认清空全部 Review 标记",
-        "tw.clearAll.confirm.msg" to "确定要清空针对基线 {0} 的全部已 Review 进度吗？\n（本地 Git 代码与提交状态不会受到任何影响）",
+        "tw.clearAll.confirm.msg" to "确定要清空针对基线 {0} 的全部已 Review 进度吗？",
         "tw.openSettings" to "EzCR 设置与快捷键",
         "tw.openDiff" to "打开与基线 Diff 对比",
         "tw.jumpFirstUnreviewed" to "打开并定位到未 Review 改动",
@@ -180,9 +180,10 @@ object EzCrBundle {
 
         // Settings UI
         "settings.displayName" to "EzCR Code Review",
-        "settings.section.git" to "Review 基线与对比策略",
+        "settings.section.git" to "当前项目的 Review 基线",
         "settings.targetBranch" to "项目基线分支",
         "settings.targetBranch.hint" to "创建项目时选择基线。每个项目使用固定的开发分支和基线分支。",
+        "settings.section.comparison" to "对比偏好（所有项目）",
         "settings.includeUntracked" to "在基线对比中包含未跟踪文件",
         "settings.ignoreWhitespace" to "忽略行首尾空白字符差异 (Ignore Trimming Whitespace)",
         "settings.section.ui" to "界面与编辑器高亮设置",
@@ -199,7 +200,7 @@ object EzCrBundle {
         "settings.color.reviewedGutter" to "改动且已 Review · 左侧边栏色:",
         "settings.resetColors" to "恢复默认主题配色",
         "settings.keymapBtn" to "配置快捷键 (打开 IDEA Keymap -> EzCR)...",
-        "settings.isolationNote" to "安全说明：所有基线与 Review 状态均独立保存在本地 IDE 工作区数据中，绝不修改任何 Git 索引、提交、分支或工作区文件。"
+        "settings.isolationNote" to "对比、界面与配色偏好在所有项目间共用。项目名称、分支绑定和已审进度保存在当前项目的 .idea/ezcr.xml。"
     )
 
     private val EN_MESSAGES: Map<String, String> = mapOf(
@@ -314,7 +315,7 @@ object EzCrBundle {
         "tw.releaseSelectedFiles" to "Release Selected File(s) Review",
         "tw.clearAll" to "Clear All Review Marks for Baseline",
         "tw.clearAll.confirm.title" to "Clear All Review Marks",
-        "tw.clearAll.confirm.msg" to "Clear all Reviewed marks against baseline {0}?\n(Local Git status and working tree will not be affected.)",
+        "tw.clearAll.confirm.msg" to "Clear all Reviewed marks against baseline {0}?",
         "tw.openSettings" to "EzCR Settings & Shortcuts",
         "tw.openDiff" to "Compare with Baseline",
         "tw.jumpFirstUnreviewed" to "Open & Jump to Unreviewed Change",
@@ -353,9 +354,10 @@ object EzCrBundle {
 
         // Settings UI
         "settings.displayName" to "EzCR Code Review",
-        "settings.section.git" to "Review Baseline & Comparison Strategy",
+        "settings.section.git" to "Review baseline for this project",
         "settings.targetBranch" to "Project baseline branch",
         "settings.targetBranch.hint" to "Choose a baseline when creating a project. Each project keeps its development branch and baseline fixed.",
+        "settings.section.comparison" to "Comparison preferences for all projects",
         "settings.includeUntracked" to "Include untracked files in baseline comparison",
         "settings.ignoreWhitespace" to "Ignore leading/trailing whitespace differences",
         "settings.section.ui" to "Editor Highlighting & UI",
@@ -372,6 +374,6 @@ object EzCrBundle {
         "settings.color.reviewedGutter" to "Changed & Reviewed · Gutter Marker:",
         "settings.resetColors" to "Restore Default Theme Colors",
         "settings.keymapBtn" to "Configure Shortcuts (Open Keymap -> EzCR)...",
-        "settings.isolationNote" to "Isolation Guarantee: Baseline and Review marks are stored exclusively in IDE workspace state and never touch Git index, commits, or working tree files."
+        "settings.isolationNote" to "Comparison, display and color preferences apply to all projects. Review project names, branch bindings and progress are saved in the current project’s .idea/ezcr.xml."
     )
 }

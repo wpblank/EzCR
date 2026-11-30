@@ -25,6 +25,7 @@ import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.UiLanguage
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.EzCrColors
 import java.awt.BorderLayout
@@ -147,6 +148,8 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.git")))
             .addLabeledComponent(EzCrBundle.msg("settings.targetBranch"), branchRow)
             .addComponentToRightColumn(hintLabel)
+            .addVerticalGap(8)
+            .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.comparison")))
             .addComponent(includeUntrackedCheck)
             .addComponent(ignoreWhitespaceCheck)
             .addVerticalGap(8)
@@ -177,7 +180,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     }
 
     override fun isModified(): Boolean {
-        val s = EzCrSettingsService.getInstance(project).currentState
+        val s = EzCrPreferences.getInstance().currentState
         if (colorsResetRequested) return true
         if (targetBranchField.text.trim() != originalTarget) return true
         if ((languageCombo.selectedItem as? LangOption)?.lang != s.language) return true
@@ -189,10 +192,10 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         if (showStripeCheck.isSelected != s.showScrollbarStripes) return true
         if (decorateTreeCheck.isSelected != s.decorateProjectTree) return true
 
-        val curUnrevBg = EzCrColors.unreviewedLineBackground(project).rgb and 0xFFFFFF
-        val curUnrevGutter = EzCrColors.unreviewedGutterColor(project).rgb and 0xFFFFFF
-        val curRevBg = EzCrColors.reviewedLineBackground(project).rgb and 0xFFFFFF
-        val curRevGutter = EzCrColors.reviewedGutterColor(project).rgb and 0xFFFFFF
+        val curUnrevBg = EzCrColors.unreviewedLineBackground().rgb and 0xFFFFFF
+        val curUnrevGutter = EzCrColors.unreviewedGutterColor().rgb and 0xFFFFFF
+        val curRevBg = EzCrColors.reviewedLineBackground().rgb and 0xFFFFFF
+        val curRevGutter = EzCrColors.reviewedGutterColor().rgb and 0xFFFFFF
 
         if (rgbOf(unreviewedBgColorPanel.selectedColor) != curUnrevBg) return true
         if (rgbOf(unreviewedGutterColorPanel.selectedColor) != curUnrevGutter) return true
@@ -219,7 +222,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             }
             resetBranch()
         }
-        settings.updateSettings { s ->
+        EzCrPreferences.getInstance().updateSettings { s ->
             (languageCombo.selectedItem as? LangOption)?.let { s.language = it.lang }
             s.includeUntrackedFiles = includeUntrackedCheck.isSelected
             s.ignoreTrimWhitespace = ignoreWhitespaceCheck.isSelected
@@ -290,7 +293,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
     override fun reset() {
         colorsResetRequested = false
-        val s = EzCrSettingsService.getInstance(project).currentState
+        val s = EzCrPreferences.getInstance().currentState
         resetBranch()
         for (i in 0 until languageCombo.itemCount) {
             if (languageCombo.getItemAt(i).lang == s.language) {
@@ -306,10 +309,10 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         showStripeCheck.isSelected = s.showScrollbarStripes
         decorateTreeCheck.isSelected = s.decorateProjectTree
 
-        unreviewedBgColorPanel.selectedColor = EzCrColors.unreviewedLineBackground(project)
-        unreviewedGutterColorPanel.selectedColor = EzCrColors.unreviewedGutterColor(project)
-        reviewedBgColorPanel.selectedColor = EzCrColors.reviewedLineBackground(project)
-        reviewedGutterColorPanel.selectedColor = EzCrColors.reviewedGutterColor(project)
+        unreviewedBgColorPanel.selectedColor = EzCrColors.unreviewedLineBackground()
+        unreviewedGutterColorPanel.selectedColor = EzCrColors.unreviewedGutterColor()
+        reviewedBgColorPanel.selectedColor = EzCrColors.reviewedLineBackground()
+        reviewedGutterColorPanel.selectedColor = EzCrColors.reviewedGutterColor()
     }
 
     private fun rgbOf(c: Color?): Int? = c?.let { it.rgb and 0xFFFFFF }

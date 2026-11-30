@@ -6,6 +6,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.VcsException
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.project.isEqualToProjectFileStorePath
 import com.intellij.util.ArrayUtil
 import com.intellij.vcsUtil.VcsFileUtil
 import git4idea.GitUtil
@@ -18,6 +19,7 @@ import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import git4idea.util.GitFileUtils
 import pub.izumi.ezcr.model.FileChangeType
+import pub.izumi.ezcr.state.EZCR_STORAGE_FILE
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -305,8 +307,17 @@ class EzCrGitService(private val project: Project) {
         }
     }
 
+    fun findExcludedReviewPaths(repoRoot: VirtualFile, relativePaths: Set<String>): Set<String> {
+        val ignored = findIgnoredPaths(repoRoot, relativePaths)
+        val storageFile = relativePaths.firstOrNull { path ->
+            path.substringAfterLast('/') == EZCR_STORAGE_FILE &&
+                isEqualToProjectFileStorePath(project, repoRoot.toNioPath().resolve(path), EZCR_STORAGE_FILE)
+        }
+        return if (storageFile == null) ignored else ignored + storageFile
+    }
+
     /** Matches working-tree ignore rules even for paths tracked in the index or baseline. */
-    fun findIgnoredPaths(repoRoot: VirtualFile, relativePaths: Set<String>): Set<String> {
+    private fun findIgnoredPaths(repoRoot: VirtualFile, relativePaths: Set<String>): Set<String> {
         if (relativePaths.isEmpty()) return emptySet()
 
         // A leading ./ keeps filenames starting with ':' from being interpreted as pathspecs.

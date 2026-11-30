@@ -12,7 +12,7 @@ import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
-import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
 
 /**
@@ -306,13 +306,13 @@ class ToggleReviewHighlightingAction : ToggleAction(), DumbAware {
     }
 
     override fun isSelected(e: AnActionEvent): Boolean {
-        val project = e.project ?: return true
-        return EzCrSettingsService.getInstance(project).currentState.highlightingEnabled
+        if (e.project == null) return true
+        return EzCrPreferences.getInstance().currentState.highlightingEnabled
     }
 
     override fun setSelected(e: AnActionEvent, state: Boolean) {
-        val project = e.project ?: return
-        EzCrSettingsService.getInstance(project).updateSettings {
+        if (e.project == null) return
+        EzCrPreferences.getInstance().updateSettings {
             it.highlightingEnabled = state
         }
     }

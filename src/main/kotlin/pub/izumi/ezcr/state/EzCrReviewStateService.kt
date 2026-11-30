@@ -4,24 +4,16 @@ import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
-import com.intellij.openapi.components.StoragePathMacros
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.FileReviewSnapshot
 
-/**
- * Persists line-level review confirmation state in `StoragePathMacros.WORKSPACE_FILE`.
- *
- * Isolation Guarantees:
- * - Never writes into `.git/`, Git index, Git config, Git notes, or working tree files.
- * - Scoped by `(repoRootPath, localBranchName, targetBranch)` so switching local feature branches
- *   preserves each branch's review progress independently.
- */
+/** Stores review marks per repository, development branch and baseline in the project directory. */
 @Service(Service.Level.PROJECT)
 @State(
     name = "EzCrReviewProgressState",
-    storages = [Storage(StoragePathMacros.WORKSPACE_FILE)]
+    storages = [Storage(EZCR_STORAGE_FILE)]
 )
 class EzCrReviewStateService : PersistentStateComponent<EzCrReviewStateService.RootState> {
 

@@ -3,13 +3,13 @@ package pub.izumi.ezcr.ui.toolwindow
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ShowSettingsUtil
@@ -40,6 +40,7 @@ import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.state.EzCrRefreshListener
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
@@ -47,15 +48,14 @@ import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
-import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Point
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import javax.swing.Box
 import javax.swing.DefaultListModel
+import javax.swing.GroupLayout
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -94,7 +94,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
 
     internal var currentViewMode: FileListViewMode =
-        EzCrSettingsService.getInstance(project).currentState.fileListViewMode
+        EzCrPreferences.getInstance().currentState.fileListViewMode
         private set
 
     private var filterUnreviewedOnly = false
@@ -118,49 +118,25 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     private val summaryLabel = JBLabel()
     private val refreshLabel = JBLabel()
     private val refreshBar = JProgressBar().apply { isStringPainted = true }
-    private val refreshRow = JPanel(BorderLayout(JBUI.scale(10), 0)).apply {
-        isOpaque = false
-        add(refreshLabel, BorderLayout.WEST)
-        add(refreshBar, BorderLayout.CENTER)
+    private val header = JPanel().apply { border = JBUI.Borders.empty(4, 8, 6, 8) }
+    private val headerLayout = GroupLayout(header).apply {
+        autoCreateGaps = true
+        header.layout = this
     }
+    private var compactHeader = false
 
-    private val actionToolbar: ActionToolbar
+    private val actionToolbar = ActionManager.getInstance()
+        .createActionToolbar("EzCR.ToolWindowToolbar", buildToolbarActions(), true).apply {
+            targetComponent = this@EzCrToolWindowPanel
+            layoutStrategy = ToolbarLayoutStrategy.AUTOLAYOUT_STRATEGY
+        }
 
     init {
-        val topContainer = JPanel(BorderLayout(0, JBUI.scale(4))).apply {
-            border = JBUI.Borders.empty(4, 8, 6, 8)
-        }
-
-        val controlsRow = JPanel(BorderLayout(JBUI.scale(8), 0))
-        val leftControls = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
-            isOpaque = false
-            add(projectButton)
-            add(branchPairLabel)
-        }
-        controlsRow.add(leftControls, BorderLayout.WEST)
-
-        val actionGroup = buildToolbarActions()
-        actionToolbar = ActionManager.getInstance()
-            .createActionToolbar("EzCR.ToolWindowToolbar", actionGroup, true).apply {
-                targetComponent = this@EzCrToolWindowPanel
-            }
-        controlsRow.add(actionToolbar.component, BorderLayout.EAST)
-        topContainer.add(controlsRow, BorderLayout.NORTH)
-
-        val progressRow = JPanel(BorderLayout(JBUI.scale(10), 0)).apply {
-            isOpaque = false
-            add(summaryLabel, BorderLayout.WEST)
-            add(progressBar, BorderLayout.CENTER)
-        }
-        topContainer.add(Box.createVerticalBox().apply {
-            add(progressRow)
-            add(refreshRow)
-        }, BorderLayout.SOUTH)
-
+        arrangeHeader()
         viewCardLayout.show(viewContainer, currentViewMode.name)
 
         val mainPanel = JPanel(BorderLayout()).apply {
-            add(topContainer, BorderLayout.NORTH)
+            add(header, BorderLayout.NORTH)
             add(viewContainer, BorderLayout.CENTER)
         }
         setContent(mainPanel)
@@ -179,6 +155,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
         val connection = project.messageBus.connect(this)
         connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+            override fun onFileListViewModeChanged(mode: FileListViewMode) {
+                applyViewMode(mode)
+            }
+
             override fun onReviewSummaryUpdated() {
                 rebuildView()
             }
@@ -190,6 +170,58 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { renderRefreshProgress() })
 
         rebuildView()
+    }
+
+    override fun doLayout() {
+        val compact = width < JBUI.scale(700)
+        if (compactHeader != compact) {
+            compactHeader = compact
+            arrangeHeader()
+        }
+        super.doLayout()
+    }
+
+    private fun arrangeHeader() = with(headerLayout) {
+        val horizontal = createParallelGroup()
+        val vertical = createSequentialGroup()
+        val toolbar = actionToolbar.component
+
+        fun row(vararg components: JComponent) {
+            val across = createSequentialGroup()
+            val down = createParallelGroup(GroupLayout.Alignment.CENTER)
+            for (component in components) {
+                val maxWidth = when (component) {
+                    projectButton, summaryLabel, refreshLabel -> GroupLayout.PREFERRED_SIZE
+                    else -> Short.MAX_VALUE.toInt()
+                }
+                val minWidth = when {
+                    !compactHeader && component === toolbar -> GroupLayout.PREFERRED_SIZE
+                    component === projectButton -> JBUI.scale(72)
+                    component is JProgressBar -> JBUI.scale(80)
+                    else -> 0
+                }
+                across.addComponent(component, minWidth, GroupLayout.DEFAULT_SIZE, maxWidth)
+                down.addComponent(component, GroupLayout.PREFERRED_SIZE, GroupLayout.PREFERRED_SIZE, GroupLayout.PREFERRED_SIZE)
+            }
+            horizontal.addGroup(across)
+            vertical.addGroup(down)
+        }
+
+        if (compactHeader) {
+            row(projectButton)
+            row(branchPairLabel)
+            row(toolbar)
+            row(summaryLabel)
+            row(progressBar)
+            row(refreshLabel)
+            row(refreshBar)
+        } else {
+            row(projectButton, branchPairLabel, toolbar)
+            row(summaryLabel, progressBar)
+            row(refreshLabel, refreshBar)
+        }
+        setHorizontalGroup(horizontal)
+        setVerticalGroup(vertical)
     }
 
     private fun buildToolbarActions(): DefaultActionGroup {
@@ -396,13 +428,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
 
     internal fun switchViewMode(mode: FileListViewMode) {
+        EzCrPreferences.getInstance().setFileListViewMode(mode)
+    }
+
+    private fun applyViewMode(mode: FileListViewMode) {
         if (currentViewMode == mode) return
         val selectedFileKeys = getSelectedSnapshots()
             .map { EzCrFileTreeBuilder.snapshotKey(it) }
             .toSet()
 
         currentViewMode = mode
-        EzCrSettingsService.getInstance(project).setFileListViewMode(mode)
         viewCardLayout.show(viewContainer, mode.name)
         rebuildView(
             overrideSelectedFileKeys = selectedFileKeys,
@@ -678,6 +713,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     ) {
         try {
             rebuildViewContent(overrideSelectedFileKeys, revealSelectedFilesInTree)
+            summaryLabel.toolTipText = summaryLabel.text
         } finally {
             actionToolbar.updateActionsAsync()
         }
@@ -708,7 +744,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         displayedSummary = summary
         val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.count { it.enabled } > 1) "projects.all" else "projects.select")
         projectButton.text = "$label ▾"
-        projectButton.toolTipText = entry?.repoRoot ?: EzCrBundle.msg("projects.select")
+        projectButton.toolTipText = entry?.let { "${it.displayName()} · ${it.repoRoot}" } ?: EzCrBundle.msg("projects.select")
         projectButton.isEnabled = repos.isNotEmpty() || settings.currentState.reviewProjects.isNotEmpty()
         branchPairLabel.isVisible = entry != null
         branchPairLabel.text = entry?.branchPair().orEmpty()
@@ -893,7 +929,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
     private fun renderRefreshProgress() {
         val progress = EzCrProjectService.getInstance(project).refreshProgress
-        refreshRow.isVisible = progress != null
+        refreshLabel.isVisible = progress != null
+        refreshBar.isVisible = progress != null
         if (progress == null) return
 
         val total = progress.totalFiles
@@ -901,6 +938,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             if (total == null) "tw.refresh.scanning" else "tw.refresh.comparing",
             progress.baselineLabel
         )
+        refreshLabel.toolTipText = refreshLabel.text
         refreshBar.isIndeterminate = total == null
         refreshBar.maximum = (total ?: 1).coerceAtLeast(1)
         refreshBar.value = if (total == 0) 1 else progress.processedFiles
@@ -1002,19 +1040,7 @@ private fun SimpleColoredComponent.appendFileSnapshotPresentation(
         else -> SimpleTextAttributes.STYLE_PLAIN
     }
     append(fileName, SimpleTextAttributes(nameStyle, null))
-
-    if (showParentDir && parentDir.isNotEmpty()) {
-        append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-    }
-
-    if (value.oldRelativePath != null) {
-        append("  (← ${value.oldRelativePath})", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-    }
-
-    append(
-        "   +${value.addedLinesCount} / -${value.deletedLinesCount}  ",
-        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
-    )
+    append("  ")
 
     when {
         value.changeType == FileChangeType.DELETED && !value.isFullyReviewed -> {
@@ -1045,4 +1071,17 @@ private fun SimpleColoredComponent.appendFileSnapshotPresentation(
             )
         }
     }
+
+    if (showParentDir && parentDir.isNotEmpty()) {
+        append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+    }
+
+    if (value.oldRelativePath != null) {
+        append("  (← ${value.oldRelativePath})", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+    }
+
+    append(
+        "   +${value.addedLinesCount} / -${value.deletedLinesCount}  ",
+        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
+    )
 }

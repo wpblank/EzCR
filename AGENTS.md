@@ -10,7 +10,7 @@
 
 ### 核心工作流
 1. **按需选择基线分支**：用户在 IDE 的 Git 历史（`Git -> Log` 分支树或提交列表右键）、Git Branches 弹窗、状态栏组件或 `EzCR` 工具窗口中选择任意本地或远端跟踪分支作为 Review 基线（新项目默认不激活基线，不硬编码 `master`/`main`）。
-2. **对比分支最新提交与当前工作区**：差异覆盖当前分支已提交改动、暂存区改动、工作区未暂存改动以及编辑器未保存的内存修改；默认仅对比 Git 跟踪文件，可在项目设置中开启包含未跟踪文件。
+2. **对比分支最新提交与当前工作区**：差异覆盖当前分支已提交改动、暂存区改动、工作区未暂存改动以及编辑器未保存的内存修改；默认仅对比 Git 跟踪文件，可在全局对比偏好中开启包含未跟踪文件。
 3. **编辑器三态视觉反馈与交互**：
    - **基线未改动行** (`LineDiffState.BASELINE`)：保持编辑器原始样式，不添加任何 highlighter。
    - **改动 · 未 Review** (`LineDiffState.CHANGED_UNREVIEWED`)：琥珀色整行背景 + 左侧边栏竖条 + 右侧滚动条刻度。
@@ -21,8 +21,8 @@
 每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时固定开发分支与基线分支。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。关闭保留进度，删除项目会清除该仓库、该开发分支在所有基线下的本地 Review 记录。
 
 ### 核心设计原则（不可违背）
-- **对本地 Git 状态 100% 零污染**：
-  - 所有基线配置与已审记录必须仅保存在 `StoragePathMacros.WORKSPACE_FILE`（本地 IDE 工作区文件）中，绝不写入 `.git/`、索引、提交历史、`git notes` 或工作区文件。
+- **只读访问 Git**：
+  - 项目与基线绑定、已审记录保存在项目的 `.idea/ezcr.xml`。界面、配色与对比偏好保存在 IDE 配置目录的 `options/ezcr.xml`。两个作用域均由 IntelliJ 持久化组件读写。
   - `EzCrGitService` 只能执行只读 Git 命令（`for-each-ref`、`diff`、`ls-files`、`check-ignore`、`cat-file`），且 `git diff` 必须携带 `-c diff.autoRefreshIndex=false` 以避免刷新 `.git/index`（唯一的远程网络动作是由用户显式触发的 `GitFetchSupport.fetchDefaultRemote`）。
 - **抗行号偏移与 Rebase 迁移**：
   - 已审行锚点为 `LineAnchorKey(hunkBaseStartLine, contentHash, occurrenceInHunk)`（序列化格式 `L:<baseLine>:<occ>:<sha256_16>`），删除块锚点为 `DeletionAnchorKey(hunkBaseStartLine, deletedContentHash)`（格式 `D:<baseLine>:<sha256_16>`）。
@@ -82,9 +82,10 @@ src/
 │   │   ├── git/
 │   │   │   └── EzCrGitService.kt            # 只读 Git 查询服务、批量 cat-file 预加载 + LRU Blob 缓存、二进制判定与 check-ignore 过滤
 │   │   ├── state/
-│   │   │   ├── EzCrSettingsService.kt       # 项目级配置持久化（WORKSPACE_FILE），控制基线、语言、高亮、颜色与视图模式
-│   │   │   ├── EzCrReviewStateService.kt    # 项目级已审进度持久化（WORKSPACE_FILE），按 repoRoot::localBranch::targetBranch 隔离
-│   │   │   └── EzCrTopic.kt                 # 项目级 MessageBus Topic：EzCrChangeListener、EzCrRefreshListener
+│   │   │   ├── EzCrSettingsService.kt       # 项目名称与分支绑定（.idea/ezcr.xml）
+│   │   │   ├── EzCrPreferences.kt           # IDE 全局偏好（options/ezcr.xml），控制语言、高亮、颜色、视图与对比选项
+│   │   │   ├── EzCrReviewStateService.kt    # 项目级已审进度持久化（.idea/ezcr.xml），按 repoRoot::localBranch::targetBranch 隔离
+│   │   │   └── EzCrTopic.kt                 # 全局偏好与项目变更通知，以及项目级刷新进度通知
 │   │   ├── service/
 │   │   │   ├── EzCrStartupActivity.kt       # ProjectActivity：项目打开后触发 EzCrProjectService 初始化
 │   │   │   └── EzCrProjectService.kt        # 核心协调服务：监听 Git/VFS/Document/配色/设置变更，调度后台刷新与操作并发布到 UI
@@ -101,7 +102,7 @@ src/
 │   │       │   └── EzCrHunkPopup.kt                 # 点击边栏色条/删除三角弹出的基线代码预览与快捷操作浮窗
 │   │       ├── toolwindow/
 │   │       │   ├── EzCrFileTreeModel.kt             # 纯模型层目录树构建器（多仓库根区分、单子目录压缩、聚合进度统计）
-│   │       │   └── EzCrToolWindow.kt                # 底部 EzCR 面板：列表/目录树切换、过滤、进度条、工具栏与右键菜单
+│   │       │   └── EzCrToolWindow.kt                # 自适应底部与侧边栏的 EzCR 面板：列表/目录树切换、过滤、进度条、工具栏与右键菜单
 │   │       ├── statusbar/
 │   │       │   └── EzCrStatusBarWidget.kt           # 状态栏进度展示与快速切换/关闭基线弹窗
 │   │       ├── projectview/
@@ -166,7 +167,7 @@ src/
 - 如增删 `plugin.xml` 中的 Action ID，请同步更新 `EditorSelectionAndPlatformIntegrationTest.testPluginIdActionsAndServicesAreRegistered`。
 
 ### 新增配置项或持久化状态
-- 持久化字段添加到 `EzCrSettingsService.StateBean` 或 `EzCrReviewStateService` 的 `*Bean` 类中，必须是带默认值的 `var` 属性，供 IntelliJ XML 序列化器读写。
+- 持久化字段添加到 `EzCrPreferences.StateBean`、`EzCrSettingsService.StateBean` 或 `EzCrReviewStateService` 的 `*Bean` 类中，必须是带默认值的 `var` 属性，供 IntelliJ XML 序列化器读写。
 - 仅影响 UI 展示、无需重跑 Git Diff 的配置（如 `fileListViewMode`），应提供独立 setter（参考 `setFileListViewMode`），不要走会广播 `onSettingsChanged()` 触发全量刷新的 `updateSettings`。
 
 ### 修改 Git 命令调用 (`EzCrGitService.kt`)

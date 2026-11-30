@@ -2,22 +2,25 @@ package pub.izumi.ezcr.state
 
 import com.intellij.util.messages.Topic
 import pub.izumi.ezcr.model.BaselineRefreshProgress
+import pub.izumi.ezcr.model.FileListViewMode
 
 /**
- * Project-level MessageBus listener notified whenever EzCR settings, Git baseline,
- * or file/line review states are updated.
+ * Application preference changes reach all open projects. Baseline and review updates
+ * are published by the project that owns them.
  */
 interface EzCrChangeListener {
     fun onReviewSummaryUpdated() {}
     fun onFileSnapshotUpdated(repoRootPath: String, relativePath: String) {}
     fun onSettingsChanged() {}
+    fun onFileListViewModeChanged(mode: FileListViewMode) {}
     fun onProjectNamesChanged() {}
 
     companion object {
+        @Topic.AppLevel
         @Topic.ProjectLevel
         val TOPIC: Topic<EzCrChangeListener> = Topic.create(
             "EzCR Review & Settings Change Topic",
-            EzCrChangeListener::class.java
+            EzCrChangeListener::class.java, Topic.BroadcastDirection.TO_CHILDREN
         )
     }
 }

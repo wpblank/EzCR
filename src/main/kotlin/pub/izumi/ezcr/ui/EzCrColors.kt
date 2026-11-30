@@ -1,8 +1,7 @@
 package pub.izumi.ezcr.ui
 
-import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
-import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.EzCrPreferences
 import java.awt.Color
 
 /**
@@ -22,30 +21,30 @@ object EzCrColors {
     val DEFAULT_REVIEWED_GUTTER_LIGHT = Color(0x1F9D55)
     val DEFAULT_REVIEWED_GUTTER_DARK = Color(0x34D399)
 
-    fun unreviewedLineBackground(project: Project): Color {
-        val s = EzCrSettingsService.getInstance(project).currentState
+    fun unreviewedLineBackground(): Color {
+        val s = EzCrPreferences.getInstance().currentState
         val isDark = !JBColor.isBright()
         val customRgb = if (isDark) s.customUnreviewedBgDarkRgb else s.customUnreviewedBgLightRgb
         if (customRgb != -1) return Color(customRgb)
         return JBColor(DEFAULT_UNREVIEWED_BG_LIGHT, DEFAULT_UNREVIEWED_BG_DARK)
     }
 
-    fun unreviewedGutterColor(project: Project): Color {
-        val s = EzCrSettingsService.getInstance(project).currentState
+    fun unreviewedGutterColor(): Color {
+        val s = EzCrPreferences.getInstance().currentState
         if (s.customUnreviewedGutterRgb != -1) return Color(s.customUnreviewedGutterRgb)
         return JBColor(DEFAULT_UNREVIEWED_GUTTER_LIGHT, DEFAULT_UNREVIEWED_GUTTER_DARK)
     }
 
-    fun reviewedLineBackground(project: Project): Color {
-        val s = EzCrSettingsService.getInstance(project).currentState
+    fun reviewedLineBackground(): Color {
+        val s = EzCrPreferences.getInstance().currentState
         val isDark = !JBColor.isBright()
         val customRgb = if (isDark) s.customReviewedBgDarkRgb else s.customReviewedBgLightRgb
         if (customRgb != -1) return Color(customRgb)
         return JBColor(DEFAULT_REVIEWED_BG_LIGHT, DEFAULT_REVIEWED_BG_DARK)
     }
 
-    fun reviewedGutterColor(project: Project): Color {
-        val s = EzCrSettingsService.getInstance(project).currentState
+    fun reviewedGutterColor(): Color {
+        val s = EzCrPreferences.getInstance().currentState
         if (s.customReviewedGutterRgb != -1) return Color(s.customReviewedGutterRgb)
         return JBColor(DEFAULT_REVIEWED_GUTTER_LIGHT, DEFAULT_REVIEWED_GUTTER_DARK)
     }

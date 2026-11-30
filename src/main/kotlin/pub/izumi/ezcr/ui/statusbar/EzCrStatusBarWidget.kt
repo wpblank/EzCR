@@ -19,7 +19,7 @@ import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
-import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
 
@@ -80,7 +80,7 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
             }
         }
         val summary = service.getLatestSummary()
-        val settings = EzCrSettingsService.getInstance(project).currentState
+        val settings = EzCrPreferences.getInstance().currentState
 
         val text = when {
             !summary.hasGitRepo -> EzCrBundle.msg("status.noGit")
@@ -102,7 +102,6 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
 
     override fun createPopup(context: DataContext): ListPopup {
         val group = DefaultActionGroup()
-        val settingsService = EzCrSettingsService.getInstance(project)
 
         if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(object : AnAction(EzCrBundle.msg("tw.nextUnreviewed")) {
@@ -127,7 +126,7 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
         if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(object : AnAction(EzCrBundle.msg("action.toggleHighlight.text")) {
                 override fun actionPerformed(e: AnActionEvent) {
-                    settingsService.updateSettings {
+                    EzCrPreferences.getInstance().updateSettings {
                         it.highlightingEnabled = !it.highlightingEnabled
                     }
                 }

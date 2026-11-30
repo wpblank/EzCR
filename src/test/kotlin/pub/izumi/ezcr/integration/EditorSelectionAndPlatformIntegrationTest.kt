@@ -3,6 +3,7 @@ package pub.izumi.ezcr.integration
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
@@ -15,6 +16,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.util.io.FileUtil
+import com.intellij.util.ui.JBUI
 import com.intellij.util.xmlb.XmlSerializer
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsDirectoryMapping
@@ -33,6 +35,7 @@ import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
+import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
@@ -41,8 +44,10 @@ import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
 import pub.izumi.ezcr.ui.toolwindow.EzCrToolWindowPanel
 import pub.izumi.ezcr.ui.toolwindow.EzCrTreeNodeData
 import com.intellij.openapi.util.Disposer
+import java.awt.Container
 import java.io.File
 import java.nio.file.Files
+import javax.swing.JProgressBar
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.TreePath
 
@@ -80,7 +85,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         assertNotNull(EzCrProjectService.getInstance(project))
     }
 
-    fun testNamedProjectsSurviveWorkspaceSerialization() {
+    fun testNamedProjectsSurviveSerialization() {
         val settings = EzCrSettingsService.getInstance(project)
         val progress = EzCrReviewStateService.getInstance(project)
         try {
@@ -114,6 +119,51 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         } finally {
             settings.loadState(EzCrSettingsService.StateBean())
             progress.loadState(EzCrReviewStateService.RootState())
+        }
+    }
+
+    fun testPreferencesSharedAcrossProjectsAndProjectReviewDataSavedTogether() {
+        val dir = Files.createTempDirectory("ezcr-project-storage")
+        val disposable = Disposer.newDisposable()
+        val preferences = EzCrPreferences.getInstance()
+        val initialMode = preferences.currentState.fileListViewMode
+        try {
+            val ideaDir = Files.createDirectory(dir.resolve(".idea"))
+            Files.writeString(ideaDir.resolve("misc.xml"), """<project version="4"/>""")
+            runGit(dir.toFile(), "init", "-q")
+            val other = PlatformTestUtil.loadAndOpenProject(dir, disposable)
+            val firstPanel = EzCrToolWindowPanel(project)
+            Disposer.register(disposable, firstPanel)
+            val otherPanel = EzCrToolWindowPanel(other)
+            Disposer.register(disposable, otherPanel)
+            val newMode = if (initialMode == FileListViewMode.LIST) FileListViewMode.TREE else FileListViewMode.LIST
+            firstPanel.switchViewMode(newMode)
+            assertEquals(newMode, otherPanel.currentViewMode)
+
+            val root = dir.toString()
+            val bindings = EzCrSettingsService.getInstance(other)
+            val progress = EzCrReviewStateService.getInstance(other)
+            assertTrue(bindings.createOrResumeProject(root, "feature", "main"))
+            val scope = progress.buildScopeId(root, "feature", "main")
+            progress.updateKeys(scope, "Main.kt", "blob", lineKeysToAdd = listOf("reviewed-line"))
+            assertNull(EzCrSettingsService.getInstance(project).projectFor(root, "feature"))
+            assertTrue(EzCrReviewStateService.getInstance(project).getFileRecord(scope, "Main.kt").reviewedLineKeys.isEmpty())
+            PlatformTestUtil.saveProject(other, true)
+
+            val saved = Files.readString(ideaDir.resolve("ezcr.xml"))
+            assertTrue(saved.contains("EzCrSettingsState") && saved.contains("feature"))
+            assertTrue(saved.contains("EzCrReviewProgressState") && saved.contains("reviewed-line"))
+            assertFalse(saved.contains("fileListViewMode"))
+
+            val repoRoot = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(dir)!!
+            val excluded = ApplicationManager.getApplication().executeOnPooledThread<Set<String>> {
+                EzCrGitService.getInstance(other).findExcludedReviewPaths(repoRoot, setOf(".idea/ezcr.xml", "src/ezcr.xml"))
+            }.get()
+            assertEquals(setOf(".idea/ezcr.xml"), excluded)
+        } finally {
+            preferences.setFileListViewMode(initialMode)
+            Disposer.dispose(disposable)
+            FileUtil.delete(dir.toFile())
         }
     }
 
@@ -151,6 +201,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
     }
 
     fun testGitHistoryBranchBaselineCreationEditorHighlightersAndZeroGitPollution() {
+        val originalPreferences = EzCrPreferences.getInstance().currentState
         val repoDir = Files.createTempDirectory("ezcr-git-e2e").toFile()
         try {
             // 1. Initialize Git repo with a non-master custom release branch (`release/v2.0` & `origin/release-v2`)
@@ -356,9 +407,25 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 }
                 toolWindowPanel.fileList.selectedIndex = webIndex
 
+                val header = toolWindowPanel.projectButton.parent
+                val toolbar = header.components.single { it is ActionToolbar }
+                val progressBar = header.components.filterIsInstance<JProgressBar>().single { it.isVisible }
+                for ((width, height) in listOf(1280 to 200, 320 to 800, 1280 to 200)) {
+                    toolWindowPanel.setSize(JBUI.size(width, height))
+                    layoutChildren(toolWindowPanel)
+                    val stacked = width == 320
+                    assertEquals(stacked, toolbar.y >= toolWindowPanel.projectButton.bounds.maxY)
+                    for (control in header.components.filter { it.isVisible }) {
+                        assertTrue(control.width > 0 && control.x >= 0 && control.bounds.maxX <= header.width)
+                    }
+                    assertTrue(progressBar.width >= JBUI.scale(80))
+                    assertTrue(toolWindowPanel.fileList.visibleRect.height > 0)
+                    assertEquals(webIndex, toolWindowPanel.fileList.selectedIndex)
+                }
+
                 toolWindowPanel.switchViewMode(FileListViewMode.TREE)
                 assertEquals(FileListViewMode.TREE, toolWindowPanel.currentViewMode)
-                assertEquals(FileListViewMode.TREE, EzCrSettingsService.getInstance(project).currentState.fileListViewMode)
+                assertEquals(FileListViewMode.TREE, EzCrPreferences.getInstance().currentState.fileListViewMode)
                 assertTrue("Switching view mode must not trigger a Git re-diff", coordinator.isComparisonCurrent())
 
                 // Tree root should place `web` directory first, followed by 3 root-level files
@@ -397,14 +464,14 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 toolWindowPanel.switchViewMode(FileListViewMode.LIST)
                 assertEquals(FileListViewMode.LIST, toolWindowPanel.currentViewMode)
-                assertEquals(FileListViewMode.LIST, EzCrSettingsService.getInstance(project).currentState.fileListViewMode)
+                assertEquals(FileListViewMode.LIST, EzCrPreferences.getInstance().currentState.fileListViewMode)
                 assertEquals(listOf("web/.gitignore"), toolWindowPanel.getSelectedSnapshots().map { it.relativePath })
             } finally {
-                EzCrSettingsService.getInstance(project).setFileListViewMode(FileListViewMode.LIST)
+                EzCrPreferences.getInstance().setFileListViewMode(FileListViewMode.LIST)
                 Disposer.dispose(toolWindowPanel)
             }
 
-            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = true }
+            EzCrPreferences.getInstance().updateSettings { it.includeUntrackedFiles = true }
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()
             }.get()
@@ -448,8 +515,8 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val bgRgbs = editor.markupModel.allHighlighters
                 .mapNotNull { it.getTextAttributes(editor.colorsScheme)?.backgroundColor?.rgb }
                 .toSet()
-            assertTrue(bgRgbs.contains(EzCrColors.reviewedLineBackground(project).rgb))
-            assertTrue(bgRgbs.contains(EzCrColors.unreviewedLineBackground(project).rgb))
+            assertTrue(bgRgbs.contains(EzCrColors.reviewedLineBackground().rgb))
+            assertTrue(bgRgbs.contains(EzCrColors.unreviewedLineBackground().rgb))
 
             // 8. Release review on line 3 -> line 2 stays Reviewed, line 3 returns to Unreviewed
             coordinator.setLinesReviewed(orderVf, setOf(3), reviewed = false)
@@ -481,7 +548,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }
             fun assertEditorLineColor(line: Int, expectedRgb: Int?) {
                 val offset = editor.document.getLineStartOffset(line)
-                val reviewColors = setOf(EzCrColors.reviewedLineBackground(project).rgb, EzCrColors.unreviewedLineBackground(project).rgb)
+                val reviewColors = setOf(EzCrColors.reviewedLineBackground().rgb, EzCrColors.unreviewedLineBackground().rgb)
                 PlatformTestUtil.waitWithEventsDispatching("Unexpected review highlighting on line $line", {
                     val actual = editor.markupModel.allHighlighters.filter { offset in it.startOffset until it.endOffset }
                         .mapNotNull { it.getTextAttributes(editor.colorsScheme)?.backgroundColor?.rgb }
@@ -509,7 +576,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertTrue("Renaming must keep the published comparison", coordinator.isComparisonCurrent())
             awaitProject("支付改造 v2")
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(2))
-            assertEditorLineColor(2, EzCrColors.unreviewedLineBackground(project).rgb)
+            assertEditorLineColor(2, EzCrColors.unreviewedLineBackground().rgb)
             coordinator.setSnapshotsReviewed(listOf(snap2), true)
             coordinator.setLinesReviewed(orderVf, setOf(3), true)
             coordinator.refreshSynchronouslyForTest()
@@ -539,8 +606,8 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             checkout("feat/payments")
             awaitProject("支付改造")
             assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
-            assertEditorLineColor(2, EzCrColors.unreviewedLineBackground(project).rgb)
-            assertEditorLineColor(3, EzCrColors.reviewedLineBackground(project).rgb)
+            assertEditorLineColor(2, EzCrColors.unreviewedLineBackground().rgb)
+            assertEditorLineColor(3, EzCrColors.reviewedLineBackground().rgb)
             coordinator.closeProject(ReviewProjectUi.active(project, gitRepo)!!)
             awaitProject(null)
             checkout(original.localBranch)
@@ -568,7 +635,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 localExclude.writeBytes(originalExclude)
             }
 
-            EzCrSettingsService.getInstance(project).updateSettings { it.includeUntrackedFiles = false }
+            EzCrPreferences.getInstance().updateSettings { it.includeUntrackedFiles = false }
             ApplicationManager.getApplication().executeOnPooledThread {
                 coordinator.refreshSynchronouslyForTest()
             }.get()
@@ -661,6 +728,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val gitStatusAfter = runGit(repoDir, "status", "--porcelain=v1")
             assertEquals(gitStatusBefore, gitStatusAfter)
         } finally {
+            EzCrPreferences.getInstance().loadState(originalPreferences)
             EzCrSettingsService.getInstance(project).loadState(EzCrSettingsService.StateBean())
             EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
             FileEditorManager.getInstance(project).allEditors.forEach { ed ->
@@ -670,6 +738,11 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
             FileUtil.delete(repoDir)
         }
+    }
+
+    private fun layoutChildren(container: Container) {
+        container.doLayout()
+        container.components.filterIsInstance<Container>().filter { it.isVisible }.forEach(::layoutChildren)
     }
 
     private fun runGit(workDir: File, vararg args: String): String {
