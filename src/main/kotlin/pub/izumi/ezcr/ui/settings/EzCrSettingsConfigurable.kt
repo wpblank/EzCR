@@ -24,6 +24,8 @@ import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.i18n.EzCrBundle
+import pub.izumi.ezcr.model.BaselineKind
+import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.UiLanguage
 import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
@@ -50,9 +52,10 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     private var editingRepo: GitRepository? = null
     private var editingBranch: String? = null
     private var originalProject: ReviewProject? = null
-    private val originalTarget: String get() = originalProject?.targetBranch.orEmpty()
+    private val originalTarget: String get() = originalProject?.baseline?.ref.orEmpty()
     private val branchContext = JBLabel()
-    private val targetBranchField = JBTextField(24)
+    private val baselineMode = ComboBox<String>()
+    private val baselineField = JBTextField(24)
     private val includeUntrackedCheck = JBCheckBox()
     private val ignoreWhitespaceCheck = JBCheckBox()
     private val languageCombo = ComboBox<LangOption>()
@@ -89,14 +92,16 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         showStripeCheck.text = EzCrBundle.msg("settings.showStripe")
         decorateTreeCheck.text = EzCrBundle.msg("settings.decorateTree")
 
+        baselineMode.model = DefaultComboBoxModel(arrayOf(EzCrBundle.msg("baseline.branch"), EzCrBundle.msg("baseline.fixedCommit")))
         val branchRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
             isOpaque = false
             add(branchContext)
-            add(targetBranchField)
+            add(baselineMode)
+            add(baselineField)
             add(JButton(EzCrBundle.msg("projects.title")).apply {
                 addActionListener {
                     val menu = ReviewProjectUi.projectMenu(project) {
-                        if (targetBranchField.text.trim() == originalTarget) resetBranch()
+                        if (baselineField.text.trim() == originalTarget) resetBranch()
                     }
                     JBPopupFactory.getInstance().createActionGroupPopup(
                         EzCrBundle.msg("projects.title"), menu,
@@ -136,7 +141,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
             }
         }
 
-        val hintLabel = JBLabel("<html><small>${EzCrBundle.msg("settings.targetBranch.hint")}</small></html>").apply {
+        val hintLabel = JBLabel("<html><small>${EzCrBundle.msg("settings.baseline.hint")}</small></html>").apply {
             foreground = JBColor.GRAY
         }
         val isolationLabel = JBLabel("<html><small>${EzCrBundle.msg("settings.isolationNote")}</small></html>").apply {
@@ -146,7 +151,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
 
         val form = FormBuilder.createFormBuilder()
             .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.git")))
-            .addLabeledComponent(EzCrBundle.msg("settings.targetBranch"), branchRow)
+            .addLabeledComponent(EzCrBundle.msg("settings.baseline"), branchRow)
             .addComponentToRightColumn(hintLabel)
             .addVerticalGap(8)
             .addComponent(TitledSeparator(EzCrBundle.msg("settings.section.comparison")))
@@ -182,7 +187,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     override fun isModified(): Boolean {
         val s = EzCrPreferences.getInstance().currentState
         if (colorsResetRequested) return true
-        if (targetBranchField.text.trim() != originalTarget) return true
+        if (baselineField.text.trim() != originalTarget) return true
         if ((languageCombo.selectedItem as? LangOption)?.lang != s.language) return true
         if (includeUntrackedCheck.isSelected != s.includeUntrackedFiles) return true
         if (ignoreWhitespaceCheck.isSelected != s.ignoreTrimWhitespace) return true
@@ -208,7 +213,7 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
     override fun apply() {
         val dark = !JBColor.isBright()
         val settings = EzCrSettingsService.getInstance(project)
-        val target = targetBranchField.text.trim()
+        val target = baselineField.text.trim()
         if (target != originalTarget) {
             val repo = editingRepo
             if (repo == null || repo !in EzCrGitService.getInstance(project).getRepositories() ||
@@ -217,7 +222,14 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
                 resetBranch()
                 throw ConfigurationException(EzCrBundle.msg("projects.changed"))
             }
-            if (!ReviewProjectUi.createOrResume(project, repo, editingBranch, target)) {
+            val baseline = if (baselineMode.selectedIndex == 1) {
+                ReviewProjectUi.resolveCommitInput(project, repo, target)
+                    ?: throw ConfigurationException(EzCrBundle.msg("git.invalidCommit"))
+            } else {
+                val branches = EzCrGitService.getInstance(project).listAvailableBranches(repo)
+                branches.firstOrNull { it.ref == target || it.label() == target } ?: ReviewBaseline(target)
+            }
+            if (!ReviewProjectUi.createProject(project, repo, editingBranch, baseline)) {
                 throw ConfigurationException(EzCrBundle.msg("projects.notSaved"))
             }
             resetBranch()
@@ -280,9 +292,11 @@ class EzCrSettingsConfigurable(private val project: Project) : Configurable {
         editingRepo = repo
         editingBranch = repo?.currentBranchName
         originalProject = repo?.let { EzCrSettingsService.getInstance(project).projectFor(it.root.path, editingBranch) }
-        targetBranchField.text = originalTarget
-        targetBranchField.isEnabled = editingBranch != null
-        targetBranchField.isEditable = originalProject == null && editingBranch != null
+        baselineMode.selectedIndex = if (originalProject?.baseline?.kind == BaselineKind.COMMIT) 1 else 0
+        baselineMode.isEnabled = originalProject == null && editingBranch != null
+        baselineField.text = originalTarget
+        baselineField.isEnabled = editingBranch != null
+        baselineField.isEditable = originalProject == null && editingBranch != null
         branchContext.text = when {
             repo == null -> ""
             editingBranch == null -> EzCrBundle.msg("projects.detached")

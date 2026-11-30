@@ -9,8 +9,8 @@
 **EzCR - Easy Code Review** 是一款轻量级、行级（Line-Level）的 JetBrains IDE 代码 Review 插件（支持 IntelliJ IDEA、GoLand、PyCharm、WebStorm 等基于 IntelliJ Platform 2025.1+ 的 IDE）。
 
 ### 核心工作流
-1. **按需选择基线分支**：用户在 IDE 的 Git 历史（`Git -> Log` 分支树或提交列表右键）、Git Branches 弹窗、状态栏组件或 `EzCR` 工具窗口中选择任意本地或远端跟踪分支作为 Review 基线（新项目默认不激活基线，不硬编码 `master`/`main`）。
-2. **对比分支最新提交与当前工作区**：差异覆盖当前分支已提交改动、暂存区改动、工作区未暂存改动以及编辑器未保存的内存修改；默认仅对比 Git 跟踪文件，可在全局对比偏好中开启包含未跟踪文件。
+1. **按需选择基线**：用户在 IDE 的 Git 历史（`Git -> Log` 分支树或提交列表右键）、Git Branches 弹窗、状态栏组件或 `EzCR` 工具窗口中选择本地分支、远程跟踪分支或固定提交作为 Review 基线（新项目默认不激活基线，不硬编码 `master`/`main`）。
+2. **对比所选基线与当前工作区**：差异覆盖当前分支已提交改动、暂存区改动、工作区未暂存改动以及编辑器未保存的内存修改；默认仅对比 Git 跟踪文件，可在全局对比偏好中开启包含未跟踪文件。
 3. **编辑器三态视觉反馈与交互**：
    - **基线未改动行** (`LineDiffState.BASELINE`)：保持编辑器原始样式，不添加任何 highlighter。
    - **改动 · 未 Review** (`LineDiffState.CHANGED_UNREVIEWED`)：琥珀色整行背景 + 左侧边栏竖条 + 右侧滚动条刻度。
@@ -18,7 +18,7 @@
    - **纯删除块** (`HunkKind.DELETED`)：行号左侧三角标记（橙色未审 / 绿色已审），点击弹窗可预览被删基线代码并一键标记或打开完整并排 Diff。
 4. **行级 / 块级 / 文件级 / 目录级操作**：支持编辑器单行或多行框选右键与快捷键标记/释放/切换 Review 状态、跨文件跳转下一处/上一处未审改动，以及在 `EzCR` 工具窗口中以平铺列表或目录树视图批量操作。
 
-每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时固定开发分支与基线分支。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。关闭保留进度，删除项目会清除该仓库、该开发分支在所有基线下的本地 Review 记录。
+每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时绑定开发分支和基线。分支基线跟随该引用的最新提交，提交基线保存完整 SHA。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。删除项目会清除该仓库、该开发分支在所有基线下的本地 Review 记录。
 
 ### 核心设计原则（不可违背）
 - **只读访问 Git**：
@@ -84,14 +84,14 @@ src/
 │   │   ├── state/
 │   │   │   ├── EzCrSettingsService.kt       # 项目名称与分支绑定（.idea/ezcr.xml）
 │   │   │   ├── EzCrPreferences.kt           # IDE 全局偏好（options/ezcr.xml），控制语言、高亮、颜色、视图与对比选项
-│   │   │   ├── EzCrReviewStateService.kt    # 项目级已审进度持久化（.idea/ezcr.xml），按 repoRoot::localBranch::targetBranch 隔离
+│   │   │   ├── EzCrReviewStateService.kt    # 项目级已审进度持久化（.idea/ezcr.xml），按 repoRoot::localBranch::baselineKey 隔离
 │   │   │   └── EzCrTopic.kt                 # 全局偏好与项目变更通知，以及项目级刷新进度通知
 │   │   ├── service/
 │   │   │   ├── EzCrStartupActivity.kt       # ProjectActivity：项目打开后触发 EzCrProjectService 初始化
 │   │   │   └── EzCrProjectService.kt        # 核心协调服务：监听 Git/VFS/Document/配色/设置变更，调度后台刷新与操作并发布到 UI
 │   │   ├── actions/
 │   │   │   ├── EzCrActions.kt               # 编辑器/项目树/Tools 菜单的标记、释放、切换、导航、Diff 与高亮开关 Action
-│   │   │   └── EzCrGitActions.kt            # Git Log 分支树、提交右键菜单与 Git Branches 弹窗的基线创建/重置/关闭 Action
+│   │   │   └── EzCrGitActions.kt            # Git Log 分支树、提交右键菜单与 Git Branches 弹窗的分支和提交基线创建 Action
 │   │   ├── i18n/
 │   │   │   └── EzCrBundle.kt                # 内置双语（默认 ZH_CN，支持 EN / AUTO）文案映射表与 MessageFormat 格式化
 │   │   └── ui/
@@ -102,9 +102,9 @@ src/
 │   │       │   └── EzCrHunkPopup.kt                 # 点击边栏色条/删除三角弹出的基线代码预览与快捷操作浮窗
 │   │       ├── toolwindow/
 │   │       │   ├── EzCrFileTreeModel.kt             # 纯模型层目录树构建器（多仓库根区分、单子目录压缩、聚合进度统计）
-│   │       │   └── EzCrToolWindow.kt                # 自适应底部与侧边栏的 EzCR 面板：列表/目录树切换、过滤、进度条、工具栏与右键菜单
+│   │       │   └── EzCrToolWindow.kt                # 自适应底部与侧边栏的 EzCR 面板：列表/目录树切换、过滤、文字进度、工具栏与右键菜单
 │   │       ├── statusbar/
-│   │       │   └── EzCrStatusBarWidget.kt           # 状态栏进度展示与快速切换/关闭基线弹窗
+│   │       │   └── EzCrStatusBarWidget.kt           # 状态栏进度展示与项目管理弹窗
 │   │       ├── projectview/
 │   │       │   └── EzCrProjectViewNodeDecorator.kt  # Project View 文件节点追加 [✓ 已Review] / [待Review:N] 标记
 │   │       └── settings/
@@ -131,7 +131,7 @@ src/
    - `EzCrProjectService` 通过 `AppExecutorUtil.createBoundedApplicationPoolExecutor("EzCR-Coordinator", 1)` 串行执行所有 Git 查询、磁盘读取、Diff 计算与状态写入，避免并发竞争。
    - 外部事件通过 `Alarm(POOLED_THREAD)` 去抖：Git 仓库变化 `200ms`、VFS 变更 `350ms`、编辑器文档编辑 `120ms`。
 2. **代数栅栏（Generation Fencing）防过期状态**：
-   - 设置或基线变更时递增 `refreshGeneration` 并清空/切换进度条；后台全量刷新过程中及发布结果前均检查 `generation == refreshGeneration`，过期任务直接放弃。
+   - 设置或基线变更时递增 `refreshGeneration` 并清空旧进度。后台全量刷新过程中及发布结果前均检查 `generation == refreshGeneration`，过期任务直接放弃。
    - `getSnapshotForVirtualFile` 在 `!isComparisonCurrent()` 时返回 `null`，防止 UI/编辑器读取旧基线的过时高亮。
 3. **EDT 与 ReadAction 约定**：
    - 在后台线程读取 `FileDocumentManager` / `Document` 内容时必须使用 `ReadAction.compute`。
@@ -189,7 +189,8 @@ src/
 - **端到端流程 / IDE 集成 / Git 零污染**：补充 `EditorSelectionAndPlatformIntegrationTest`（可通过 `@TestOnly` 方法 `EzCrProjectService.refreshSynchronouslyForTest()` 进行确定性同步，测试结束后务必清理设置、打开的编辑器、VCS 映射与临时目录）。
 
 ### 版本发布清单
-1. 更新 `gradle.properties` 中的 `pluginVersion`。
-2. 更新 `build.gradle.kts` 中的 `changeNotes`（以及必要时的 `README.md`）。
+
+1. 每次新增插件功能，必须在同一次改动中递增 `gradle.properties` 的 `pluginVersion`。
+2. 在 `build.gradle.kts` 的 `changeNotes` 中为新版本记录用户可见的变化，并按需更新 `README.md`。
 3. 执行 `./gradlew clean test buildPlugin` 验证测试全绿且生成 `build/distributions/ezcr-<version>.zip`。
 4. 如涉及平台 API 改动，额外执行 `./gradlew verifyPlugin` 检查兼容性。

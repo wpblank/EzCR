@@ -50,8 +50,8 @@ class EzCrReviewStateService : PersistentStateComponent<EzCrReviewStateService.R
         }
     }
 
-    fun buildScopeId(repoRootPath: String, localBranch: String, targetBranch: String): String {
-        return "${repoRootPath.trimEnd('/')}::$localBranch::$targetBranch"
+    fun buildScopeId(repoRootPath: String, localBranch: String, baselineKey: String): String {
+        return "${repoRootPath.trimEnd('/')}::$localBranch::$baselineKey"
     }
 
     internal fun clearProjectScopes(repoRoot: String, localBranch: String) = synchronized(lock) {

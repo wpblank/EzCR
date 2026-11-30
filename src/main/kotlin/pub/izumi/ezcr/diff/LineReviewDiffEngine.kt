@@ -3,6 +3,7 @@ package pub.izumi.ezcr.diff
 import pub.izumi.ezcr.model.DeletionAnchorKey
 import pub.izumi.ezcr.model.DiffHunk
 import pub.izumi.ezcr.model.FileChangeType
+import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineAnchorKey
@@ -151,7 +152,7 @@ object LineReviewDiffEngine {
         relativePath: String,
         oldRelativePath: String? = null,
         changeType: FileChangeType,
-        targetBranch: String,
+        baseline: ReviewBaseline,
         baseRevision: String,
         baseText: CharSequence?,
         currentText: CharSequence?,
@@ -173,7 +174,7 @@ object LineReviewDiffEngine {
                 changeType = FileChangeType.DELETED,
                 reviewScopeId = reviewScopeId,
                 comparisonGeneration = comparisonGeneration,
-                targetBranch = targetBranch,
+                baseline = baseline,
                 baseRevision = baseRevision,
                 baseBlobHash = baseHash,
                 hunks = emptyList(),
@@ -194,7 +195,7 @@ object LineReviewDiffEngine {
                 changeType = FileChangeType.UNCHANGED,
                 reviewScopeId = reviewScopeId,
                 comparisonGeneration = comparisonGeneration,
-                targetBranch = targetBranch,
+                baseline = baseline,
                 baseRevision = baseRevision,
                 baseBlobHash = baseHash,
                 hunks = emptyList(),
@@ -245,7 +246,7 @@ object LineReviewDiffEngine {
             changeType = effectiveChangeType,
             reviewScopeId = reviewScopeId,
             comparisonGeneration = comparisonGeneration,
-            targetBranch = targetBranch,
+            baseline = baseline,
             baseRevision = baseRevision,
             baseBlobHash = baseHash,
             hunks = hunks,

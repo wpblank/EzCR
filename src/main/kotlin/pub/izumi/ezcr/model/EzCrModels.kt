@@ -121,7 +121,7 @@ data class FileReviewSnapshot(
     val relativePath: String,
     val oldRelativePath: String? = null,
     val changeType: FileChangeType,
-    val targetBranch: String,
+    val baseline: ReviewBaseline,
     val baseRevision: String,
     val baseBlobHash: String,
     val hunks: List<DiffHunk>,
@@ -214,10 +214,10 @@ data class ProjectReviewSummary(
     val hasGitRepo: Boolean,
     val hasActiveBaseline: Boolean,
     val baselineValid: Boolean = true,
-    val resolvedTargetBranch: String,
+    val baselineLabel: String,
     val baseCommitShort: String,
     val files: List<FileReviewSnapshot>,
-    val projectLabel: String = resolvedTargetBranch,
+    val projectLabel: String = baselineLabel,
     val unresolvedProjects: List<String> = emptyList(),
     val inactiveHint: String = ""
 ) {

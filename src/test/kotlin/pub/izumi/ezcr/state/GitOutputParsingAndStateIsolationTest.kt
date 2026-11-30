@@ -1,5 +1,6 @@
 package pub.izumi.ezcr.state
 
+import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.diff.LineReviewDiffEngine
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
@@ -87,7 +88,7 @@ class GitOutputParsingAndStateIsolationTest {
             repoRootPath = "/repo",
             relativePath = "src/NewFile.kt",
             changeType = FileChangeType.ADDED,
-            targetBranch = "origin/master",
+            baseline = ReviewBaseline("origin/master"),
             baseRevision = "deadbeef",
             baseText = null,
             currentText = "val x = 1\nval y = 2\n",
@@ -104,7 +105,9 @@ class GitOutputParsingAndStateIsolationTest {
     @Test
     fun `deleting a project clears every baseline for exactly that repository and development branch`() {
         val state = EzCrReviewStateService()
-        val owned = listOf("main", "origin/release").map { state.buildScopeId("/repo", "dev", it) }
+        val hash = "a".repeat(40)
+        val owned = listOf("main", "origin/release", ReviewBaseline(hash).scopeKey(), ReviewBaseline.commit(hash).scopeKey()).map { state.buildScopeId("/repo", "dev", it) }
+        assertEquals(4, owned.toSet().size)
         val others = listOf(
             state.buildScopeId("/repo", "dev2", "main"),
             state.buildScopeId("/repo/nested", "dev", "main"),
@@ -129,7 +132,11 @@ class GitOutputParsingAndStateIsolationTest {
             "projects.deleteConfirm",
             "projects.select",
             "projects.pairHint",
-            "projects.locked"
+            "projects.locked",
+            "git.setCommitBaseline",
+            "git.commitPrompt",
+            "git.invalidCommit",
+            "baseline.commit"
         )
 
         EzCrBundle.configuredLanguage = UiLanguage.ZH_CN

@@ -18,7 +18,9 @@ import git4idea.commands.GitLineHandler
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import git4idea.util.GitFileUtils
+import pub.izumi.ezcr.model.BaselineKind
 import pub.izumi.ezcr.model.FileChangeType
+import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.state.EZCR_STORAGE_FILE
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -40,7 +42,7 @@ class EzCrGitService(private val project: Project) {
         val repository: GitRepository,
         val localBranchOrHead: String,
         val baseCommitHash: String,
-        val configuredTarget: String
+        val target: ReviewBaseline
     )
 
     data class RawChangedFile(
@@ -82,48 +84,38 @@ class EzCrGitService(private val project: Project) {
         return manager.getRepositoryForFile(file)
     }
 
-    fun listAvailableBranchNames(repo: GitRepository): List<String> {
-        val names = LinkedHashSet<String>()
-        // Remote branches first (sorted cleanly), then local branches
-        repo.branches.remoteBranches
-            .map { it.nameForLocalOperations }
-            .sorted()
-            .forEach { names.add(it) }
+    fun listAvailableBranches(repo: GitRepository): List<ReviewBaseline> =
+        (repo.branches.remoteBranches.sortedBy { it.nameForLocalOperations } + repo.branches.localBranches.sortedBy { it.name })
+            .map { ReviewBaseline(it.fullName) }
 
-        repo.branches.localBranches
-            .map { it.name }
-            .sorted()
-            .forEach { names.add(it) }
-
-        return names.toList()
+    /** Resolve an unambiguous object ID to a commit in this repository, including abbreviated IDs from the UI. */
+    fun resolveCommit(root: VirtualFile, input: String): String? {
+        if (!HEX_OBJECT_ID.matches(input)) return null
+        val handler = GitLineHandler(project, root, GitCommand.CAT_FILE).apply {
+            setSilent(true)
+            addParameters("--batch-check=%(objecttype) %(objectname)")
+            setInputProcessor(GitHandlerInputProcessorUtil.writeLines(listOf(input.lowercase()), Charsets.UTF_8))
+        }
+        val result = Git.getInstance().runCommand(handler)
+        if (!result.success()) return null
+        val line = result.output.singleOrNull() ?: return null
+        if (!line.startsWith("commit ")) return null
+        return line.removePrefix("commit ").takeIf { ReviewBaseline.isFullHash(it) && it.startsWith(input, ignoreCase = true) }
     }
 
-    /**
-     * Resolves the current tip of the selected local or remote-tracking branch in [repo].
-     * Returns `null` if the branch is unset or missing.
-     */
-    fun resolveBaseline(
-        repo: GitRepository,
-        configuredTarget: String
-    ): ResolvedBaseline? {
-        val trimmed = configuredTarget.trim()
-        if (trimmed.isEmpty()) return null
-
+    fun resolveBaseline(repo: GitRepository, target: ReviewBaseline): ResolvedBaseline? {
+        val ref = target.ref
+        if (ref.isBlank()) return null
         val localBranch = repo.currentBranchName ?: return null
-
-        val tipSha = if (trimmed.startsWith("refs/heads/") || trimmed.startsWith("refs/remotes/")) {
-            readBranchTip(repo.root, trimmed)
-        } else {
-            readBranchTip(repo.root, "refs/remotes/$trimmed")
-                ?: readBranchTip(repo.root, "refs/heads/$trimmed")
+        val revision = when (target.kind) {
+            BaselineKind.COMMIT -> resolveCommit(repo.root, ref)?.takeIf { it == ref }
+            BaselineKind.BRANCH -> if (ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/")) {
+                readBranchTip(repo.root, ref)
+            } else {
+                readBranchTip(repo.root, "refs/remotes/$ref") ?: readBranchTip(repo.root, "refs/heads/$ref")
+            }
         } ?: return null
-
-        return ResolvedBaseline(
-            repository = repo,
-            localBranchOrHead = localBranch,
-            baseCommitHash = tipSha,
-            configuredTarget = trimmed
-        )
+        return ResolvedBaseline(repo, localBranch, revision, target)
     }
 
     /**
@@ -357,6 +349,7 @@ class EzCrGitService(private val project: Project) {
     }
 
     companion object {
+        private val HEX_OBJECT_ID = Regex("[0-9a-fA-F]{4,64}")
         private const val MAX_BATCH_BYTES = 16 * 1024 * 1024
         private val PATH_OUTPUT_CONFIG = listOf("core.quotepath=false")
 

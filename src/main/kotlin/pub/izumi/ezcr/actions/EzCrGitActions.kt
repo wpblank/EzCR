@@ -10,11 +10,13 @@ import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.vcs.log.VcsLogDataKeys
+import com.intellij.vcs.log.VcsRef
 import git4idea.GitBranch
 import git4idea.GitReference
-import git4idea.GitRemoteBranch
+import git4idea.log.GitRefManager
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.service.EzCrProjectService
+import pub.izumi.ezcr.model.BaselineKind
+import pub.izumi.ezcr.model.ReviewBaseline
 import git4idea.repo.GitRepository
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.state.EzCrSettingsService
@@ -31,20 +33,25 @@ private fun repositories(e: AnActionEvent, project: Project): List<GitRepository
     return e.getData(affectedReposKey)?.takeIf { it.isNotEmpty() } ?: git.getRepositories()
 }
 
-/** A saved pair is managed in its project menu, even while its comparison is closed. */
-private fun updateBaselineAction(presentation: Presentation, project: Project, repo: GitRepository?, target: String) {
+private fun VcsRef.branchTarget(): ReviewBaseline? = when (type) {
+    GitRefManager.LOCAL_BRANCH -> ReviewBaseline("refs/heads/$name")
+    GitRefManager.REMOTE_BRANCH -> ReviewBaseline("refs/remotes/$name")
+    else -> null
+}
+
+private fun updateBaselineAction(presentation: Presentation, project: Project, repo: GitRepository?, target: ReviewBaseline) {
     val binding = repo?.let { EzCrSettingsService.getInstance(project).projectFor(it.root.path, it.currentBranchName) }
+    val createKey = if (target.kind == BaselineKind.COMMIT) "git.setCommitBaseline" else "git.setBranchBaseline"
     presentation.text = when {
-        binding == null -> EzCrBundle.msg("git.setBranchBaseline", target)
-        binding.targetBranch != target -> EzCrBundle.msg("projects.boundBaseline", binding.targetBranch)
-        binding.enabled -> EzCrBundle.msg("git.setBranchBaseline.active", target)
-        else -> EzCrBundle.msg("projects.resume")
+        binding == null -> EzCrBundle.msg(createKey, target.label())
+        binding.baseline == target -> EzCrBundle.msg("git.activeBaseline", target.label())
+        else -> EzCrBundle.msg("projects.boundBaseline", binding.baseline.label())
     }
-    presentation.isEnabled = binding == null || (!binding.enabled && binding.targetBranch == target)
-    presentation.description = if (binding == null) {
-        EzCrBundle.msg("git.setBranchBaseline.description", target)
-    } else {
-        EzCrBundle.msg("projects.locked", binding.localBranch, binding.targetBranch)
+    presentation.isEnabled = binding == null && (repo == null || repo.currentBranchName != null)
+    presentation.description = when {
+        binding != null -> EzCrBundle.msg("projects.locked", binding.localBranch, binding.baseline.label())
+        target.kind == BaselineKind.COMMIT -> EzCrBundle.msg("git.setCommitBaseline.description")
+        else -> EzCrBundle.msg("git.setBranchBaseline.description", target.label())
     }
 }
 
@@ -74,13 +81,12 @@ class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
         val project = e.project ?: return
         val selected = extractBranchFromEvent(e) ?: return
         val repo = ReviewProjectUi.chooseRepository(project, repositories(e, project)) ?: return
-        ReviewProjectUi.createOrResume(project, repo, repo.currentBranchName, selected)
+        ReviewProjectUi.createProject(project, repo, repo.currentBranchName, selected)
     }
 
-    private fun extractBranchFromEvent(e: AnActionEvent): String? {
+    private fun extractBranchFromEvent(e: AnActionEvent): ReviewBaseline? {
         when (val ref = e.getData(SELECTED_REF)) {
-            is GitRemoteBranch -> return ref.nameForLocalOperations
-            is GitBranch -> return ref.name
+            is GitBranch -> return ReviewBaseline(ref.fullName)
             null -> Unit
             else -> return null
         }
@@ -88,12 +94,11 @@ class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
         val gitBranches = e.getData(LEGACY_BRANCHES)
         if (!gitBranches.isNullOrEmpty()) {
             val single = gitBranches.singleOrNull() ?: return null
-            return if (single is GitRemoteBranch) single.nameForLocalOperations else single.name
+            return ReviewBaseline(single.fullName)
         }
 
         return e.getData(VcsLogDataKeys.VCS_LOG_BRANCHES)
-            ?.filter { it.type.isBranch && it.name != "HEAD" }
-            ?.singleOrNull()?.name
+            ?.mapNotNull { it.branchTarget() }?.singleOrNull()
     }
 
     companion object {
@@ -104,86 +109,36 @@ class SetGitBranchAsBaselineAction : AnAction(), DumbAware {
     }
 }
 
-/**
- * Dynamic context menu group inside IDEA's Git History commit table (`Vcs.Log.ContextMenu`).
- * Offers branches pointing to the selected commit as Review Baselines.
- */
+/** The selected commit may have no branch pointing at it, or several. Offer each choice independently. */
 class GitLogContextBaselineActionGroup : ActionGroup(), DumbAware {
-
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun getChildren(e: AnActionEvent?): Array<AnAction> {
-        if (e == null) return EMPTY_ARRAY
-        val project = e.project ?: return EMPTY_ARRAY
-
+        val project = e?.project ?: return EMPTY_ARRAY
+        val repos = EzCrGitService.getInstance(project).getRepositories().associateBy { it.root }
         val actions = ArrayList<AnAction>()
-
-        val git = EzCrGitService.getInstance(project)
-        val branches = e.getData(VcsLogDataKeys.VCS_LOG_BRANCHES).orEmpty()
-            .filter { it.type.isBranch && it.name.isNotBlank() && it.name != "HEAD" }
-            .distinctBy { it.root to it.name }
-        val repos = git.getRepositories().associateBy { it.root }
-        for (ref in branches) {
-            val repo = repos[ref.root] ?: continue
+        fun addTarget(repo: GitRepository, target: ReviewBaseline) {
             val localBranch = repo.currentBranchName
             actions.add(object : AnAction(), DumbAware {
-                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+                override fun getActionUpdateThread() = ActionUpdateThread.BGT
                 override fun update(ev: AnActionEvent) {
-                    updateBaselineAction(ev.presentation, project, repo, ref.name)
+                    updateBaselineAction(ev.presentation, project, repo, target)
                     if (repos.size > 1) ev.presentation.text = "${repo.root.name} · ${ev.presentation.text}"
                     if (repo.currentBranchName != localBranch) ev.presentation.isEnabled = false
                 }
                 override fun actionPerformed(ev: AnActionEvent) {
-                    ReviewProjectUi.createOrResume(project, repo, localBranch, ref.name)
-                }
-            })
-        }
-        for (root in branches.map { it.root }.distinct()) {
-            val repo = repos[root] ?: continue
-            val active = ReviewProjectUi.active(project, repo) ?: continue
-            actions.add(object : AnAction(EzCrBundle.msg("git.clearBaseline", active.description())), DumbAware {
-                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
-                override fun actionPerformed(ev: AnActionEvent) {
-                    EzCrProjectService.getInstance(project).closeProject(active)
+                    ReviewProjectUi.createProject(project, repo, localBranch, target)
                 }
             })
         }
 
+        val commit = e.getData(VcsLogDataKeys.VCS_LOG_COMMIT_SELECTION)?.commits?.singleOrNull()
+        if (commit != null) repos[commit.root]?.let { addTarget(it, ReviewBaseline.commit(commit.hash.asString())) }
+        for (ref in e.getData(VcsLogDataKeys.VCS_LOG_BRANCHES).orEmpty().distinctBy { Triple(it.root, it.type, it.name) }) {
+            val repo = repos[ref.root] ?: continue
+            ref.branchTarget()?.let { addTarget(repo, it) }
+        }
         if (actions.isEmpty()) return EMPTY_ARRAY
         return (listOf(Separator.getInstance()) + actions + listOf(Separator.getInstance())).toTypedArray()
-    }
-}
-
-/**
- * Closes/clears the currently active Review Baseline (preserving saved review records in workspace state).
- */
-class CloseActiveBaselineAction : AnAction(), DumbAware {
-
-    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
-
-    override fun update(e: AnActionEvent) {
-        val project = e.project
-        if (project == null) {
-            e.presentation.isEnabledAndVisible = false
-            return
-        }
-        val entries = repositories(e, project).mapNotNull { ReviewProjectUi.active(project, it) }
-        val hasBase = entries.isNotEmpty()
-        val activeLabel = entries.singleOrNull()?.description() ?: EzCrBundle.msg("projects.count", entries.size)
-
-        e.presentation.text = if (hasBase) {
-            EzCrBundle.msg("git.clearBaseline", activeLabel)
-        } else {
-            EzCrBundle.msg("git.clearBaseline.short")
-        }
-        e.presentation.isEnabled = hasBase
-        e.presentation.isVisible = hasBase || !e.isFromContextMenu
-    }
-
-    override fun actionPerformed(e: AnActionEvent) {
-        val project = e.project ?: return
-        val choices = repositories(e, project).filter { ReviewProjectUi.active(project, it) != null }
-        val repo = ReviewProjectUi.chooseRepository(project, choices) ?: return
-        ReviewProjectUi.active(project, repo)?.let { EzCrProjectService.getInstance(project).closeProject(it) }
     }
 }

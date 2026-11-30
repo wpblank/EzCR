@@ -43,11 +43,6 @@
                 class="pub.izumi.ezcr.actions.SetGitBranchAsBaselineAction"
                 text="EzCR: 以此分支创建 Review 基线"
                 description="Set selected Git branch as the active EzCR Review Baseline"/>
-            <action
-                id="EzCR.ClearBaseline"
-                class="pub.izumi.ezcr.actions.CloseActiveBaselineAction"
-                text="EzCR: 关闭当前 Review 基线"
-                description="Close currently active EzCR Review Baseline"/>
             <separator/>
             <add-to-group group-id="Git.Branch" anchor="last"/>
             <add-to-group group-id="Vcs.Log.BranchActionsGroup" anchor="last"/>
@@ -144,7 +139,6 @@
                 <reference ref="EzCR.CompareFileWithBase"/>
                 <separator/>
                 <reference ref="EzCR.ToggleReviewHighlighting"/>
-                <reference ref="EzCR.ClearBaseline"/>
             </group>
             <separator/>
             <add-to-group group-id="EditorPopupMenu" anchor="first"/>
@@ -172,7 +166,6 @@
             <reference ref="EzCR.CompareFileWithBase"/>
             <separator/>
             <reference ref="EzCR.ToggleReviewHighlighting"/>
-            <reference ref="EzCR.ClearBaseline"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>
     </actions>

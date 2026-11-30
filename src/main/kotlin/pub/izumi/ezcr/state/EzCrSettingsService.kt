@@ -6,21 +6,28 @@ import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
+import com.intellij.util.xmlb.annotations.OptionTag
+import com.intellij.util.xmlb.annotations.Transient
 import pub.izumi.ezcr.i18n.EzCrBundle
+import pub.izumi.ezcr.model.BaselineKind
+import pub.izumi.ezcr.model.ReviewBaseline
 
 /** A saved comparison for one checkout. Empty name is the localized default project. */
 data class ReviewProject(
     var repoRoot: String = "",
     var localBranch: String = "",
     var name: String = "",
-    var targetBranch: String = "",
-    var enabled: Boolean = true
+    @get:OptionTag("targetBranch") var baselineRef: String = "",
+    var baselineKind: BaselineKind = BaselineKind.BRANCH
 ) {
+    @get:Transient
+    val baseline: ReviewBaseline get() = ReviewBaseline(baselineRef, baselineKind)
+
     fun displayName(): String = name.ifEmpty { EzCrBundle.msg("projects.default") }
     fun hasName(candidate: String): Boolean =
         if (name.isEmpty()) EzCrBundle.isDefaultProjectName(candidate) else name.equals(candidate, ignoreCase = true)
 
-    fun branchPair(): String = "$localBranch → $targetBranch"
+    fun branchPair(): String = "$localBranch → ${baseline.label()}"
     fun description(): String = "${displayName()} · ${branchPair()}"
 }
 
@@ -56,25 +63,19 @@ class EzCrSettingsService(private val project: Project) :
             it.repoRoot == root && it.localBranch != branch && it.hasName(name.trim())
         }
 
-    /** Ordinary baseline selection can create a project or resume its original branch pair. */
-    fun createOrResumeProject(root: String, branch: String, target: String, newName: String? = null): Boolean {
-        val ref = target.trim()
-        if (branch.isBlank() || ref.isEmpty()) return false
+    fun createProject(root: String, branch: String, baseline: ReviewBaseline, newName: String? = null): Boolean {
+        if (branch.isBlank() || baseline.ref.isBlank()) return false
+        if (baseline.kind == BaselineKind.COMMIT && !ReviewBaseline.isFullHash(baseline.ref)) return false
         synchronized(this) {
             val previous = projectFor(root, branch)
-            if (previous != null) {
-                if (previous.targetBranch != ref) return false
-                if (previous.enabled) return true
-                replaceProject(previous.copy(enabled = true))
-            } else {
-                val first = stateBean.reviewProjects.none { it.repoRoot == root }
-                val name = when {
-                    first -> ""
-                    newName != null && nameAvailable(root, branch, newName) -> newName.trim()
-                    else -> return false
-                }
-                replaceProject(ReviewProject(root, branch, name, ref))
+            if (previous != null) return previous.baseline == baseline
+            val first = stateBean.reviewProjects.none { it.repoRoot == root }
+            val name = when {
+                first -> ""
+                newName != null && nameAvailable(root, branch, newName) -> newName.trim()
+                else -> return false
             }
+            replaceProject(ReviewProject(root, branch, name, baseline.ref, baseline.kind))
         }
         publishSettingsChanged()
         return true
@@ -89,15 +90,6 @@ class EzCrSettingsService(private val project: Project) :
             replaceProject(current.copy(name = name.trim()))
         }
         if (!project.isDisposed) project.messageBus.syncPublisher(EzCrChangeListener.TOPIC).onProjectNamesChanged()
-        return true
-    }
-
-    fun closeProject(entry: ReviewProject): Boolean {
-        synchronized(this) {
-            if (!entry.enabled || projectFor(entry.repoRoot, entry.localBranch) !== entry) return false
-            replaceProject(entry.copy(enabled = false))
-        }
-        publishSettingsChanged()
         return true
     }
 

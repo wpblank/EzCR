@@ -17,6 +17,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.JBColor
@@ -33,6 +34,7 @@ import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
+import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.FileReviewSnapshot
@@ -61,7 +63,6 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.JPanel
-import javax.swing.JProgressBar
 import javax.swing.JTree
 import javax.swing.ListSelectionModel
 import javax.swing.event.TreeExpansionEvent
@@ -111,13 +112,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
     }
     internal val branchPairLabel = JBLabel()
 
-    private val progressBar = JProgressBar(0, 100).apply {
-        isStringPainted = true
-    }
-
     private val summaryLabel = JBLabel()
-    private val refreshLabel = JBLabel()
-    private val refreshBar = JProgressBar().apply { isStringPainted = true }
+    private val refreshLabel = JBLabel().apply { icon = AnimatedIcon.Default.INSTANCE }
     private val header = JPanel().apply { border = JBUI.Borders.empty(4, 8, 6, 8) }
     private val headerLayout = GroupLayout(header).apply {
         autoCreateGaps = true
@@ -167,7 +163,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 rebuildView()
             }
         })
-        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { renderRefreshProgress() })
+        connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener(::renderRefreshProgress))
 
         rebuildView()
     }
@@ -197,7 +193,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                 val minWidth = when {
                     !compactHeader && component === toolbar -> GroupLayout.PREFERRED_SIZE
                     component === projectButton -> JBUI.scale(72)
-                    component is JProgressBar -> JBUI.scale(80)
                     else -> 0
                 }
                 across.addComponent(component, minWidth, GroupLayout.DEFAULT_SIZE, maxWidth)
@@ -211,15 +206,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             row(projectButton)
             row(branchPairLabel)
             row(toolbar)
-            row(summaryLabel)
-            row(progressBar)
-            row(refreshLabel)
-            row(refreshBar)
         } else {
             row(projectButton, branchPairLabel, toolbar)
-            row(summaryLabel, progressBar)
-            row(refreshLabel, refreshBar)
         }
+        row(summaryLabel, refreshLabel)
         setHorizontalGroup(horizontal)
         setVerticalGroup(vertical)
     }
@@ -246,8 +236,14 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             AllIcons.Vcs.Fetch
         ), DumbAware {
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                val fetching = EzCrProjectService.getInstance(project).isFetching
+                e.presentation.text = EzCrBundle.msg(if (fetching) "tw.fetchRunning" else "tw.fetchRemote")
+                e.presentation.icon = if (fetching) AnimatedIcon.Default.INSTANCE else AllIcons.Vcs.Fetch
+            }
+
             override fun actionPerformed(e: AnActionEvent) {
-                EzCrProjectService.getInstance(project).fetchRemoteBranches()
+                EzCrProjectService.getInstance(project).fetchOrCancelRemoteBranches()
             }
         })
 
@@ -394,21 +390,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
 
             override fun actionPerformed(e: AnActionEvent) {
                 chooseActiveProject()?.let { ReviewProjectUi.confirmReset(project, it) }
-            }
-        })
-
-        // Close active baseline button
-        group.add(object : AnAction(
-            { EzCrBundle.msg("git.clearBaseline.short") },
-            AllIcons.Actions.Cancel
-        ), DumbAware {
-            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-            override fun update(e: AnActionEvent) {
-                e.presentation.isEnabled = displayedSummary.hasActiveBaseline
-            }
-
-            override fun actionPerformed(e: AnActionEvent) {
-                chooseActiveProject()?.let { EzCrProjectService.getInstance(project).closeProject(it) }
             }
         })
 
@@ -732,7 +713,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             selectedProject = if (checkout == checkoutAtSelection) settings.projectFor(requested.repoRoot, requested.localBranch) else null
         }
         val checkedOut = repos.mapNotNull { settings.projectFor(it.root.path, it.currentBranchName) }
-        val entry = selectedProject ?: checkedOut.filter { it.enabled }.singleOrNull() ?: checkedOut.singleOrNull()
+        val entry = selectedProject ?: checkedOut.singleOrNull()
         val repo = repos.find { it.root.path == entry?.repoRoot }
         val summary = if (entry != null && service.isComparisonCurrent()) service.summaryForProject(entry, repo) else service.getLatestSummary()
         if (entry != displayedProject) {
@@ -742,21 +723,19 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
         displayedProject = entry
         displayedSummary = summary
-        val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.count { it.enabled } > 1) "projects.all" else "projects.select")
+        val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.size > 1) "projects.all" else "projects.select")
         projectButton.text = "$label ▾"
         projectButton.toolTipText = entry?.let { "${it.displayName()} · ${it.repoRoot}" } ?: EzCrBundle.msg("projects.select")
         projectButton.isEnabled = repos.isNotEmpty() || settings.currentState.reviewProjects.isNotEmpty()
         branchPairLabel.isVisible = entry != null
         branchPairLabel.text = entry?.branchPair().orEmpty()
         branchPairLabel.toolTipText = entry?.let {
-            val sha = summary.baseCommitShort.takeIf(String::isNotEmpty)?.let { " ($it)" }.orEmpty()
-            EzCrBundle.msg("projects.pairHint", it.localBranch, it.targetBranch + sha)
+            EzCrBundle.msg("projects.pairHint", it.localBranch, it.baseline.labelAt(summary.baseCommitShort))
         }
-        renderRefreshProgress()
+        renderRefreshProgress(service.refreshProgress)
 
         if (!service.isComparisonCurrent()) {
             summaryLabel.text = ""
-            progressBar.isVisible = false
             clearViews("")
             return
         }
@@ -764,7 +743,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         if (!summary.hasGitRepo && entry == null) {
             summaryLabel.text = EzCrBundle.msg("tw.summary.noRepo")
             summaryLabel.foreground = JBColor.GRAY
-            progressBar.isVisible = false
             clearViews("")
             return
         }
@@ -772,7 +750,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         if (!summary.hasActiveBaseline) {
             summaryLabel.text = summary.inactiveHint.ifEmpty { EzCrBundle.msg("tw.summary.noBaseline") }
             summaryLabel.foreground = JBColor.GRAY
-            progressBar.isVisible = false
             clearViews(if (entry == null) EzCrBundle.msg("tw.empty.noBaseline") else "")
             return
         }
@@ -781,23 +758,17 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         if (!summary.baselineValid) {
             summaryLabel.text = EzCrBundle.msg("projects.unresolved", missing)
             summaryLabel.foreground = EzCrColors.BADGE_DELETED_FG
-            progressBar.isVisible = false
             clearViews("")
             return
         }
 
         if (summary.totalFiles == 0) {
-            summaryLabel.text = if (missing.isEmpty()) EzCrBundle.msg("tw.summary.clean", summary.resolvedTargetBranch)
+            summaryLabel.text = if (missing.isEmpty()) EzCrBundle.msg("tw.summary.clean", summary.baselineLabel)
                 else EzCrBundle.msg("projects.unresolved", missing)
             summaryLabel.foreground = JBColor.foreground()
-            progressBar.isVisible = false
-            clearViews(if (missing.isEmpty()) EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch) else "")
+            clearViews(if (missing.isEmpty()) EzCrBundle.msg("tw.empty.clean", summary.baselineLabel) else "")
             return
         }
-
-        progressBar.isVisible = true
-        progressBar.value = summary.progressPercent
-        progressBar.string = "${summary.progressPercent}%"
 
         if (summary.unreviewedUnits == 0) {
             summaryLabel.text = EzCrBundle.msg(
@@ -829,7 +800,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         val emptyText = if (filterUnreviewedOnly && summary.totalFiles > 0) {
             EzCrBundle.msg("tw.empty.allReviewedFiltered")
         } else {
-            EzCrBundle.msg("tw.empty.clean", summary.resolvedTargetBranch)
+            EzCrBundle.msg("tw.empty.clean", summary.baselineLabel)
         }
         fileList.emptyText.text = emptyText
         fileTree.emptyText.text = emptyText
@@ -927,22 +898,19 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         expandVisibleDirs(root)
     }
 
-    private fun renderRefreshProgress() {
-        val progress = EzCrProjectService.getInstance(project).refreshProgress
+    private fun renderRefreshProgress(progress: BaselineRefreshProgress?) {
+        summaryLabel.isVisible = progress == null
         refreshLabel.isVisible = progress != null
-        refreshBar.isVisible = progress != null
         if (progress == null) return
 
         val total = progress.totalFiles
-        refreshLabel.text = EzCrBundle.msg(
-            if (total == null) "tw.refresh.scanning" else "tw.refresh.comparing",
-            progress.baselineLabel
-        )
-        refreshLabel.toolTipText = refreshLabel.text
-        refreshBar.isIndeterminate = total == null
-        refreshBar.maximum = (total ?: 1).coerceAtLeast(1)
-        refreshBar.value = if (total == 0) 1 else progress.processedFiles
-        refreshBar.string = total?.let { EzCrBundle.msg("tw.refresh.files", progress.processedFiles, it) }.orEmpty()
+        if (total == null) {
+            refreshLabel.text = EzCrBundle.msg("tw.refresh.scanning", progress.baselineLabel)
+            refreshLabel.toolTipText = refreshLabel.text
+        } else {
+            refreshLabel.text = EzCrBundle.msg("tw.refresh.files", progress.processedFiles, total)
+            refreshLabel.toolTipText = EzCrBundle.msg("tw.refresh.comparing", progress.baselineLabel)
+        }
     }
 
     override fun dispose() {}

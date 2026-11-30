@@ -44,16 +44,22 @@ intellijPlatform {
         version = project.version.toString()
         description = """
             Lightweight, line-level Code Review assistant for IntelliJ-based IDEs.<br/>
-            Select a <b>branch in IDEA's Git History (Git Log)</b> to compare its latest commit with your working tree,
+            Select a <b>branch or commit in IDEA's Git History (Git Log)</b> to compare with your working tree,
             and mark changed lines as <b>Reviewed</b> or <b>Unreviewed</b> directly in the editor.<br/><br/>
             <ul>
-                <li><b>Create Baseline from Git History:</b> Right-click a local or remote-tracking branch to set your Review Baseline.</li>
+                <li><b>Create Baseline from Git History:</b> Follow the tip of a local or remote-tracking branch, or pin any commit as your Review Baseline.</li>
                 <li><b>Project review data:</b> Baselines and review progress are saved in .idea/ezcr.xml. Display and comparison preferences are shared across projects.</li>
                 <li><b>Three Clear Visual States:</b> Normal baseline code, Changed &amp; Unreviewed lines, and Changed &amp; Reviewed lines.</li>
                 <li><b>Quick Actions &amp; Shortcuts:</b> Select single or multiple lines and right-click (or press shortcuts) to mark or release review status.</li>
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.0</h3>
+            <ul>
+                <li>Follow a baseline branch or pin a commit, including historical commits without a branch label.</li>
+                <li>Review projects become active on checkout. Use the project menu to delete a project and its review history.</li>
+                <li>See review progress as text and baseline refreshes as a small activity icon with a file count.</li>
+            </ul>
             <h3>0.2.1</h3>
             <ul>
                 <li>Select review projects by name and see their fixed development and baseline branches. Deleting a project clears its local review history.</li>

@@ -1,5 +1,6 @@
 package pub.izumi.ezcr.ui.toolwindow
 
+import pub.izumi.ezcr.model.ReviewBaseline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -242,7 +243,7 @@ class EzCrFileTreeModelTest {
             repoRootPath = repoRootPath,
             relativePath = relativePath,
             changeType = changeType,
-            targetBranch = "origin/main",
+            baseline = ReviewBaseline("origin/main"),
             baseRevision = "deadbeef",
             baseBlobHash = "blobhash",
             hunks = emptyList(),

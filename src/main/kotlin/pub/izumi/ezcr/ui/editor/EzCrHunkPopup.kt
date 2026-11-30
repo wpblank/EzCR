@@ -70,8 +70,7 @@ object EzCrHunkPopup {
         val titleLabel = JBLabel(
             EzCrBundle.msg(
                 "popup.hunk.title",
-                snapshot.targetBranch,
-                snapshot.baseRevision.take(7),
+                snapshot.baseline.labelAt(snapshot.baseRevision),
                 lineDesc
             )
         ).apply {
@@ -96,7 +95,7 @@ object EzCrHunkPopup {
             val infoLabel = JBLabel(
                 EzCrBundle.msg(
                     "popup.hunk.addedInfo",
-                    snapshot.targetBranch,
+                    snapshot.baseline.label(),
                     hunk.currentLines.size
                 )
             ).apply {
@@ -105,9 +104,9 @@ object EzCrHunkPopup {
             centerPanel.add(infoLabel, BorderLayout.CENTER)
         } else {
             val subHeaderText = if (hunk.kind == HunkKind.DELETED) {
-                EzCrBundle.msg("popup.hunk.deletedInfo", snapshot.targetBranch, hunk.baseLines.size)
+                EzCrBundle.msg("popup.hunk.deletedInfo", snapshot.baseline.label(), hunk.baseLines.size)
             } else {
-                EzCrBundle.msg("popup.hunk.baseHeader", snapshot.targetBranch)
+                EzCrBundle.msg("popup.hunk.baseHeader", snapshot.baseline.label())
             }
             centerPanel.add(JBLabel(subHeaderText), BorderLayout.NORTH)
 

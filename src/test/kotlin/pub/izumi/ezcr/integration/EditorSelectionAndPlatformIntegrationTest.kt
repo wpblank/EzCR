@@ -1,12 +1,14 @@
 package pub.izumi.ezcr.integration
 
 import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
@@ -15,6 +17,7 @@ import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.TextEditor
 import com.intellij.openapi.ui.TestDialogManager
+import com.intellij.openapi.util.JDOMUtil
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.util.ui.JBUI
 import com.intellij.util.xmlb.XmlSerializer
@@ -23,12 +26,19 @@ import com.intellij.openapi.vcs.VcsDirectoryMapping
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.vcs.log.CommitId
+import com.intellij.vcs.log.VcsCommitMetadata
+import com.intellij.vcs.log.VcsFullCommitDetails
+import com.intellij.vcs.log.VcsLogCommitSelection
+import com.intellij.vcs.log.VcsLogDataKeys
+import com.intellij.vcs.log.impl.HashImpl
 import git4idea.GitVcs
 import git4idea.GitReference
 import git4idea.actions.branch.GitBranchActionsDataKeys
 import git4idea.repo.GitRepositoryManager
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.git.EzCrGitService
+import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.LineDiffState
@@ -37,6 +47,7 @@ import pub.izumi.ezcr.state.EzCrRefreshListener
 import pub.izumi.ezcr.state.EzCrReviewStateService
 import pub.izumi.ezcr.state.EzCrPreferences
 import pub.izumi.ezcr.state.EzCrSettingsService
+import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
@@ -47,6 +58,8 @@ import com.intellij.openapi.util.Disposer
 import java.awt.Container
 import java.io.File
 import java.nio.file.Files
+import java.util.function.Consumer
+import javax.swing.JLabel
 import javax.swing.JProgressBar
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.TreePath
@@ -58,10 +71,10 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         assertNotNull("Plugin pub.izumi.ezcr should be loaded", pluginDescriptor)
 
         val am = ActionManager.getInstance()
+        assertNull(am.getAction("EzCR.ClearBaseline"))
         val expectedActionIds = listOf(
             "EzCR.Git.SetBranchAsBaseline",
             "EzCR.Git.LogContextMenuGroup",
-            "EzCR.ClearBaseline",
             "EzCR.MarkLinesReviewed",
             "EzCR.ReleaseLinesReview",
             "EzCR.ToggleLinesReview",
@@ -90,36 +103,46 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
         val progress = EzCrReviewStateService.getInstance(project)
         try {
             val root = "/repo"
-            assertTrue(settings.createOrResumeProject(root, "feature/live", "origin/release"))
+            assertTrue(settings.createProject(root, "feature/live", ReviewBaseline("origin/release")))
             val active = settings.projectFor(root, "feature/live")!!
             assertEquals("默认项目", active.displayName())
-            assertTrue(settings.createOrResumeProject(root, "feature/old", "origin/release", "Feature/Old"))
-            assertTrue(settings.createOrResumeProject("/other", "feature/live", "origin/release"))
+            assertTrue(settings.createProject(root, "feature/old", ReviewBaseline("origin/release"), "Feature/Old"))
+            assertTrue(settings.createProject("/other", "feature/live", ReviewBaseline("origin/release")))
             assertNull(settings.projectFor(root, "feature/new"))
-            assertFalse(settings.createOrResumeProject(root, "feature/new", "main"))
-            assertFalse(settings.createOrResumeProject(root, "feature/new", "main", "  "))
-            assertFalse(settings.createOrResumeProject(root, "feature/new", "main", "Feature/Old"))
-            assertTrue(settings.createOrResumeProject(root, "feature/new", "main", "Payments"))
+            assertFalse(settings.createProject(root, "feature/new", ReviewBaseline("main")))
+            assertFalse(settings.createProject(root, "feature/new", ReviewBaseline("main"), "  "))
+            assertFalse(settings.createProject(root, "feature/new", ReviewBaseline("main"), "Feature/Old"))
+            val pinned = ReviewBaseline.commit("a".repeat(40))
+            assertTrue(settings.createProject(root, "feature/new", pinned, "Payments"))
             assertFalse(settings.renameProject(active, "payments"))
             assertTrue(settings.renameProject(active, "Orders"))
-            assertFalse(settings.createOrResumeProject(root, "feature/live", "other-base"))
-            val payments = settings.projectFor(root, "feature/new")!!
-            settings.closeProject(payments)
-            assertFalse(settings.createOrResumeProject(root, "feature/new", "other-base"))
-            assertFalse(settings.projectFor(root, "feature/new")!!.enabled)
+            assertFalse(settings.createProject(root, "feature/live", ReviewBaseline("other-base")))
+            assertFalse(settings.createProject(root, "feature/new", ReviewBaseline(pinned.ref)))
             val before = settings.currentState.reviewProjects
             val xml = XmlSerializer.serialize(settings.currentState)
             settings.loadState(XmlSerializer.deserialize(xml, EzCrSettingsService.StateBean::class.java))
             assertEquals(before, settings.currentState.reviewProjects)
             assertEquals("Orders", settings.projectFor(root, "feature/live")!!.name)
-            assertEquals("origin/release", settings.projectFor(root, "feature/live")!!.targetBranch)
-            assertFalse(settings.projectFor(root, "feature/new")!!.enabled)
-            assertEquals("origin/release", settings.projectFor("/other", "feature/live")!!.targetBranch)
+            assertEquals("origin/release", settings.projectFor(root, "feature/live")!!.baseline.ref)
+            assertEquals(pinned, settings.projectFor(root, "feature/new")!!.baseline)
+            assertEquals("origin/release", settings.projectFor("/other", "feature/live")!!.baseline.ref)
             assertNull(settings.projectFor(root, "feature/unbound"))
         } finally {
             settings.loadState(EzCrSettingsService.StateBean())
             progress.loadState(EzCrReviewStateService.RootState())
         }
+    }
+
+    fun testPreviouslyClosedBranchProjectKeepsItsBaseline() {
+        val xml = JDOMUtil.load("""<ReviewProject>
+            <option name="repoRoot" value="/repo"/>
+            <option name="localBranch" value="dev"/>
+            <option name="targetBranch" value="origin/main"/>
+            <option name="enabled" value="false"/>
+        </ReviewProject>""")
+        val entry = XmlSerializer.deserialize(xml, ReviewProject::class.java)
+        assertEquals(ReviewBaseline("origin/main"), entry.baseline)
+        assertEquals("origin/main", entry.baseline.scopeKey())
     }
 
     fun testPreferencesSharedAcrossProjectsAndProjectReviewDataSavedTogether() {
@@ -143,7 +166,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val root = dir.toString()
             val bindings = EzCrSettingsService.getInstance(other)
             val progress = EzCrReviewStateService.getInstance(other)
-            assertTrue(bindings.createOrResumeProject(root, "feature", "main"))
+            assertTrue(bindings.createProject(root, "feature", ReviewBaseline("main")))
             val scope = progress.buildScopeId(root, "feature", "main")
             progress.updateKeys(scope, "Main.kt", "blob", lineKeysToAdd = listOf("reviewed-line"))
             assertNull(EzCrSettingsService.getInstance(project).projectFor(root, "feature"))
@@ -373,7 +396,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             // 6. Default scope matches Git, including staged additions and unsaved edits to tracked files.
             val summary = coordinator.getLatestSummary()
             assertTrue(summary.hasActiveBaseline)
-            assertEquals("origin/release-v2", summary.resolvedTargetBranch)
+            assertEquals("origin/release-v2", summary.baselineLabel)
             assertEquals(releaseBaseSha.take(7), summary.baseCommitShort)
             val trackedChanges = setOf("OrderService.java", "Staged.java", "web/.gitignore", configFile.name)
             assertEquals(trackedChanges, summary.files.map { it.relativePath }.toSet())
@@ -409,7 +432,12 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
                 val header = toolWindowPanel.projectButton.parent
                 val toolbar = header.components.single { it is ActionToolbar }
-                val progressBar = header.components.filterIsInstance<JProgressBar>().single { it.isVisible }
+                assertFalse(header.components.any { it is JProgressBar })
+                val labels = header.components.filterIsInstance<JLabel>()
+                val summaryText = EzCrBundle.msg("tw.summary.progress", summary.reviewedUnits, summary.totalUnits,
+                    summary.progressPercent, summary.reviewedFiles, summary.totalFiles)
+                val reviewLabel = labels.single { it.text == summaryText }
+                val refresh = project.messageBus.syncPublisher(EzCrRefreshListener.TOPIC)
                 for ((width, height) in listOf(1280 to 200, 320 to 800, 1280 to 200)) {
                     toolWindowPanel.setSize(JBUI.size(width, height))
                     layoutChildren(toolWindowPanel)
@@ -418,7 +446,20 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                     for (control in header.components.filter { it.isVisible }) {
                         assertTrue(control.width > 0 && control.x >= 0 && control.bounds.maxX <= header.width)
                     }
-                    assertTrue(progressBar.width >= JBUI.scale(80))
+                    assertTrue(reviewLabel.isVisible)
+                    refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel))
+                    val scanning = EzCrBundle.msg("tw.refresh.scanning", summary.baselineLabel)
+                    val loading = labels.single { it.isVisible && it.text == scanning }
+                    assertNotNull(loading.icon)
+                    assertFalse(reviewLabel.isVisible)
+                    refresh.onRefreshProgressChanged(BaselineRefreshProgress(summary.baselineLabel, 2, 4))
+                    layoutChildren(toolWindowPanel)
+                    assertEquals(EzCrBundle.msg("tw.refresh.files", 2, 4), loading.text)
+                    assertTrue(loading.width > 0 && loading.bounds.maxX <= header.width)
+                    refresh.onRefreshProgressChanged(null)
+                    assertFalse(loading.isVisible)
+                    assertTrue(reviewLabel.isVisible)
+                    assertEquals(summaryText, reviewLabel.text)
                     assertTrue(toolWindowPanel.fileList.visibleRect.height > 0)
                     assertEquals(webIndex, toolWindowPanel.fileList.selectedIndex)
                 }
@@ -586,7 +627,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
 
             // An ordinary action cannot rebind a saved project, even if invoked from an old menu.
             val bound = ReviewProjectUi.active(project, gitRepo)!!
-            assertFalse(ReviewProjectUi.createOrResume(project, gitRepo, bound.localBranch, original.localBranch))
+            assertFalse(ReviewProjectUi.createProject(project, gitRepo, bound.localBranch, ReviewBaseline(original.localBranch)))
             ActionUtil.performDumbAwareUpdate(setBaselineAction, actionEvent, false)
             assertFalse(actionEvent.presentation.isEnabled)
             // Selecting the active ref must not reset marks, even if triggered from a stale menu.
@@ -608,15 +649,6 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
             assertEditorLineColor(2, EzCrColors.unreviewedLineBackground().rgb)
             assertEditorLineColor(3, EzCrColors.reviewedLineBackground().rgb)
-            coordinator.closeProject(ReviewProjectUi.active(project, gitRepo)!!)
-            awaitProject(null)
-            checkout(original.localBranch)
-            awaitProject("默认项目")
-            checkout("feat/payments")
-            awaitProject(null)
-            assertTrue(ReviewProjectUi.createOrResume(project, gitRepo, "feat/payments", original.targetBranch))
-            awaitProject("支付改造")
-            assertEquals(LineDiffState.CHANGED_REVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
             checkout(original.localBranch)
             awaitProject("默认项目")
 
@@ -645,9 +677,10 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             val featureTree = runGit(repoDir, "rev-parse", "HEAD^{tree}").trim()
             val releaseTipSha = runGit(repoDir, "commit-tree", featureTree, "-p", releaseBaseSha, "-m", "Advance release-v2").trim()
             runGit(repoDir, "update-ref", "refs/remotes/origin/release-v2", releaseTipSha)
-            ApplicationManager.getApplication().executeOnPooledThread {
-                coordinator.refreshSynchronouslyForTest()
-            }.get()
+            ApplicationManager.getApplication().executeOnPooledThread { gitRepo.update() }.get()
+            PlatformTestUtil.waitWithEventsDispatching("Branch baseline did not follow its new tip", {
+                coordinator.getLatestSummary().baseCommitShort == releaseTipSha.take(7)
+            }, 30)
             assertEquals(releaseTipSha.take(7), coordinator.getLatestSummary().baseCommitShort)
             assertEquals(trackedChanges, coordinator.getLatestSummary().files.map { it.relativePath }.toSet())
             val updatedOrder = coordinator.getSnapshotForVirtualFile(orderVf)!!
@@ -655,21 +688,11 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, updatedOrder.stateForLine(3))
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, updatedOrder.stateForLine(4))
 
-            // Closing the baseline exits review highlighting.
-            coordinator.closeProject(ReviewProjectUi.active(project, gitRepo)!!)
-            ApplicationManager.getApplication().executeOnPooledThread {
-                coordinator.refreshSynchronouslyForTest()
-            }.get()
-            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-
-            assertFalse(coordinator.getLatestSummary().hasActiveBaseline)
-            assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
-
             // Select an inactive project without checking it out. Cancel, then delete all of its baselines.
             val panel = EzCrToolWindowPanel(project)
             val progress = EzCrReviewStateService.getInstance(project)
             val other = settings.projectFor(repoVf.path, "feat/payments")!!
-            val currentScope = progress.buildScopeId(other.repoRoot, other.localBranch, other.targetBranch)
+            val currentScope = progress.buildScopeId(other.repoRoot, other.localBranch, other.baseline.scopeKey())
             val keysBefore = progress.getState().scopes.keys.toSet()
             assertTrue(currentScope in keysBefore)
             val dialog = TestDialogManager.setTestDialog { 1 }
@@ -695,7 +718,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 assertNull(settings.projectFor(other.repoRoot, other.localBranch))
                 assertEquals(keysBefore - currentScope, progress.getState().scopes.keys)
                 checkout(other.localBranch)
-                assertTrue(settings.createOrResumeProject(other.repoRoot, other.localBranch, other.targetBranch, other.name))
+                assertTrue(settings.createProject(other.repoRoot, other.localBranch, other.baseline, other.name))
                 awaitProject(other.name)
                 assertEquals(LineDiffState.CHANGED_UNREVIEWED, coordinator.getSnapshotForVirtualFile(orderVf)!!.stateForLine(3))
                 val clean = coordinator.getSnapshotForVirtualFile(orderVf)!!
@@ -711,14 +734,14 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 assertNull(settings.projectFor(other.repoRoot, other.localBranch))
                 assertNull(coordinator.getSnapshotForVirtualFile(orderVf))
                 assertFalse(currentScope in progress.getState().scopes)
-                assertTrue(settings.createOrResumeProject(other.repoRoot, other.localBranch, other.targetBranch, other.name))
+                assertTrue(settings.createProject(other.repoRoot, other.localBranch, other.baseline, other.name))
                 awaitProject(other.name)
                 coordinator.setSnapshotsReviewed(listOf(clean), true)
                 coordinator.setHunkReviewed(orderVf, clean, clean.hunks.first(), true)
                 coordinator.refreshSynchronouslyForTest()
                 assertFalse(currentScope in progress.getState().scopes)
                 checkout(original.localBranch)
-                awaitProject(null)
+                awaitProject("默认项目")
             } finally {
                 TestDialogManager.setTestDialog(dialog)
                 Disposer.dispose(panel)
@@ -737,6 +760,74 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             ProjectLevelVcsManager.getInstance(project).directoryMappings = emptyList()
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
             FileUtil.delete(repoDir)
+        }
+    }
+
+    fun testGitLogPinsUnlabelledCommitInSingleBranchRepository() {
+        val dir = Files.createTempDirectory("ezcr-pinned-commit").toFile()
+        val vcs = ProjectLevelVcsManager.getInstance(project)
+        val settings = EzCrSettingsService.getInstance(project)
+        try {
+            runGit(dir, "init", "-b", "main")
+            val file = File(dir, "example.txt")
+            fun commit(text: String) {
+                file.writeText(text + "\n")
+                runGit(dir, "add", file.name)
+                runGit(dir, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", text)
+            }
+            commit("first")
+            val original = runGit(dir, "rev-parse", "HEAD").trim()
+            commit("second")
+            val root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dir)!!
+            root.refresh(false, true)
+            vcs.directoryMappings = listOf(VcsDirectoryMapping(root.path, GitVcs.NAME))
+            val repo = ApplicationManager.getApplication().executeOnPooledThread<git4idea.repo.GitRepository> {
+                GitRepositoryManager.getInstance(project).getRepositoryForRoot(root)!!.also { it.update() }
+            }.get()
+            val service = EzCrProjectService.getInstance(project)
+            service.initializeIfNeeded()
+            assertEquals(ReviewBaseline.commit(original), ReviewProjectUi.resolveCommitInput(project, repo, original.take(10)))
+            val git = EzCrGitService.getInstance(project)
+            val tree = runGit(dir, "rev-parse", "HEAD^{tree}").trim()
+            ApplicationManager.getApplication().executeOnPooledThread {
+                assertNull(git.resolveCommit(root, tree))
+                assertNull(git.resolveCommit(root, "HEAD"))
+                assertNull(git.resolveBaseline(repo, ReviewBaseline.commit("0".repeat(40))))
+            }.get()
+
+            val selection = object : VcsLogCommitSelection {
+                override val commits = listOf(CommitId(HashImpl.build(original), root))
+                override val rows = intArrayOf(0)
+                override val ids = listOf(0)
+                override val cachedMetadata = emptyList<VcsCommitMetadata>()
+                override val cachedFullDetails = emptyList<VcsFullCommitDetails>()
+                override fun requestFullDetails(consumer: Consumer<in List<VcsFullCommitDetails>>) = error("Unexpected details request")
+            }
+            val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project)
+                .add(VcsLogDataKeys.VCS_LOG_COMMIT_SELECTION, selection).build()
+            val group = ActionManager.getInstance().getAction("EzCR.Git.LogContextMenuGroup") as ActionGroup
+            val event = AnActionEvent.createEvent(group, context, null, ActionPlaces.VCS_LOG_BRANCHES_PLACE,
+                com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
+            val action = group.getChildren(event).single { it !is Separator }
+            ActionUtil.performActionDumbAwareWithCallbacks(action, event)
+            assertEquals(ReviewBaseline.commit(original), settings.projectFor(root.path, "main")!!.baseline)
+            service.refreshSynchronouslyForTest()
+            assertEquals(listOf("second"), service.getLatestSummary().files.single().hunks.single().currentLines)
+
+            commit("third")
+            root.refresh(false, true)
+            ApplicationManager.getApplication().executeOnPooledThread { repo.update() }.get()
+            PlatformTestUtil.waitWithEventsDispatching("Pinned comparison did not pick up the new working tree", {
+                val snapshot = service.getLatestSummary().files.singleOrNull()
+                snapshot?.baseRevision == original && snapshot.hunks.singleOrNull()?.currentLines == listOf("third")
+            }, 30)
+            assertEquals(original.take(7), service.getLatestSummary().baseCommitShort)
+        } finally {
+            settings.loadState(EzCrSettingsService.StateBean())
+            EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
+            vcs.directoryMappings = emptyList()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            FileUtil.delete(dir)
         }
     }
 
