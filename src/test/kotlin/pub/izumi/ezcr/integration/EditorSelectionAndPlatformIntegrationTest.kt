@@ -20,6 +20,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.LogicalPosition
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -65,6 +66,8 @@ import pub.izumi.ezcr.state.EzCrSettingsService
 import pub.izumi.ezcr.state.ReviewProject
 import pub.izumi.ezcr.ui.ReviewProjectUi
 import pub.izumi.ezcr.ui.EzCrColors
+import pub.izumi.ezcr.diff.LineReviewDiffEngine
+import pub.izumi.ezcr.ui.editor.EzCrHunkPopup
 import pub.izumi.ezcr.ui.editor.EditorSelectionHelper
 import pub.izumi.ezcr.ui.editor.EzCrEditorHighlighterManager
 import pub.izumi.ezcr.ui.settings.EzCrSettingsConfigurable
@@ -980,6 +983,114 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }, 30)
             assertEquals(original.take(7), service.getLatestSummary().baseCommitShort)
         } finally {
+            settings.loadState(EzCrSettingsService.StateBean())
+            EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
+            vcs.directoryMappings = emptyList()
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            FileUtil.delete(dir)
+        }
+    }
+
+    fun testGutterPreviewShowsNumberedBaselineTextAndBoundsLargeChanges() {
+        fun preview(vararg deletedLines: String): EzCrHunkPopup.BaselinePreview {
+            val base = (listOf("keep") + deletedLines).joinToString("\n")
+            return EzCrHunkPopup.baselinePreview(LineReviewDiffEngine.computeHunks(base, "keep").single())
+        }
+        val short = preview("one", "two")
+        assertEquals("2 | one\n3 | two", short.text)
+        assertFalse(short.truncated)
+
+        val many = preview(*Array(1000) { "old-$it" })
+        assertTrue(many.truncated)
+        assertEquals(80, many.text.lines().size)
+        assertTrue(many.text.endsWith("81 | old-79"))
+        val long = preview("x".repeat(499) + "😀" + "y".repeat(1000), "next")
+        assertTrue(long.truncated)
+        assertEquals("2 | " + "x".repeat(499) + "…\n3 | next", long.text)
+    }
+
+    fun testMultiCaretReviewAndDeletedFileFollowTheSelectedBaseline() {
+        val dir = Files.createTempDirectory("ezcr-deletion-review").toFile()
+        val vcs = ProjectLevelVcsManager.getInstance(project)
+        val settings = EzCrSettingsService.getInstance(project)
+        val editors = FileEditorManager.getInstance(project)
+        var opened: VirtualFile? = null
+        try {
+            runGit(dir, "init", "-b", "main")
+            fun commit(message: String) = runGit(dir, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-am", message)
+            val file = File(dir, "selection.txt")
+            file.writeText("old top\none\ntwo\nremoved\nthree\nfour\nold bottom\n")
+            val deleted = File(dir, "deleted.txt").apply { writeText("original\n") }
+            runGit(dir, "add", ".")
+            commit("Original")
+            runGit(dir, "branch", "baseline")
+            deleted.appendText("additional baseline content\n")
+            commit("Updated deletion")
+            runGit(dir, "checkout", "-b", "review", "baseline")
+            file.writeText("new top\none\ntwo\nthree\nfour\nnew bottom\n")
+            assertTrue(deleted.delete())
+
+            val root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dir)!!
+            root.refresh(false, true)
+            vcs.directoryMappings = listOf(VcsDirectoryMapping(root.path, GitVcs.NAME))
+            val repo = ApplicationManager.getApplication().executeOnPooledThread<git4idea.repo.GitRepository> {
+                GitRepositoryManager.getInstance(project).getRepositoryForRoot(root)!!.also { it.update() }
+            }.get()
+            val vf = root.findChild(file.name)!!
+            opened = vf
+            val editor = (editors.openFile(vf, false).first() as TextEditor).editor
+            val service = EzCrProjectService.getInstance(project)
+            service.initializeIfNeeded()
+            assertTrue(settings.createProject(root.path, "review", ReviewBaseline("refs/heads/baseline")))
+            service.refreshSynchronouslyForTest()
+            fun snapshot() = service.getSnapshotForVirtualFile(vf)!!
+            fun deletedSnapshot() = service.getLatestSummary().files.single { it.relativePath == deleted.name }
+            val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project)
+                .add(CommonDataKeys.EDITOR, editor).build()
+            fun actionEvent(id: String): AnActionEvent {
+                val action = ActionManager.getInstance().getAction(id)
+                return AnActionEvent.createEvent(action, context, null, ActionPlaces.EDITOR_POPUP, ActionUiKind.NONE, null)
+                    .also { ActionUtil.performDumbAwareUpdate(action, it, false) }
+            }
+            fun placeCarets(first: Int, second: Int) {
+                editor.caretModel.removeSecondaryCarets()
+                editor.caretModel.moveToLogicalPosition(LogicalPosition(first, 0))
+                assertNotNull(editor.caretModel.addCaret(editor.logicalToVisualPosition(LogicalPosition(second, 0))))
+            }
+
+            placeCarets(1, 4)
+            for (id in listOf("EzCR.MarkLinesReviewed", "EzCR.ReleaseLinesReview", "EzCR.ToggleLinesReview")) {
+                assertFalse(actionEvent(id).presentation.isEnabled)
+            }
+            placeCarets(0, 5)
+            val mark = ActionManager.getInstance().getAction("EzCR.MarkLinesReviewed")
+            val event = actionEvent("EzCR.MarkLinesReviewed")
+            assertTrue(event.presentation.isEnabled)
+            mark.actionPerformed(event)
+            service.refreshSynchronouslyForTest(vf)
+            assertEquals(2, snapshot().reviewedUnits)
+            assertEquals(listOf(false), snapshot().deletedHunkReviewed.values.toList())
+
+            val selection = EditorSelectionHelper.getSelectedLines(editor)
+            service.toggleLinesReviewed(vf, selection)
+            service.refreshSynchronouslyForTest(vf)
+            assertEquals(0, snapshot().reviewedUnits)
+            service.setLinesReviewed(vf, setOf(2), reviewed = true)
+            service.refreshSynchronouslyForTest(vf)
+            service.setLinesReviewed(vf, selection, reviewed = false)
+            service.refreshSynchronouslyForTest(vf)
+            assertEquals(listOf(true), snapshot().deletedHunkReviewed.values.toList())
+
+            service.setSnapshotsReviewed(listOf(deletedSnapshot()), reviewed = true)
+            service.refreshSynchronouslyForTest()
+            assertTrue(deletedSnapshot().isFullyReviewed)
+            runGit(dir, "branch", "-f", "baseline", "main")
+            ApplicationManager.getApplication().executeOnPooledThread { repo.update() }.get()
+            service.refreshSynchronouslyForTest()
+            assertEquals(2, deletedSnapshot().deletedLinesCount)
+            assertFalse(deletedSnapshot().isFullyReviewed)
+        } finally {
+            opened?.let(editors::closeFile)
             settings.loadState(EzCrSettingsService.StateBean())
             EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
             vcs.directoryMappings = emptyList()

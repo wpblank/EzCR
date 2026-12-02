@@ -18,7 +18,6 @@ import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
 import java.awt.BorderLayout
-import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.event.MouseEvent
@@ -32,6 +31,31 @@ import javax.swing.JTextArea
  * buttons to mark/release hunk review or open the full side-by-side Diff viewer.
  */
 object EzCrHunkPopup {
+
+    private const val MAX_PREVIEW_LINES = 80
+    private const val MAX_PREVIEW_LINE_LENGTH = 500
+
+    internal data class BaselinePreview(val text: String, val truncated: Boolean)
+
+    internal fun baselinePreview(hunk: DiffHunk): BaselinePreview {
+        val visibleLines = minOf(hunk.baseLines.size, MAX_PREVIEW_LINES)
+        val numberWidth = (hunk.baseStartLine + visibleLines).toString().length
+        var truncated = visibleLines < hunk.baseLines.size
+        val text = buildString {
+            for (index in 0 until visibleLines) {
+                if (index > 0) append('\n')
+                append((hunk.baseStartLine + index + 1).toString().padStart(numberWidth)).append(" | ")
+                val line = hunk.baseLines[index]
+                if (line.length > MAX_PREVIEW_LINE_LENGTH) {
+                    append(line.take(MAX_PREVIEW_LINE_LENGTH).trimEnd(Char::isHighSurrogate)).append('…')
+                    truncated = true
+                } else {
+                    append(line)
+                }
+            }
+        }
+        return BaselinePreview(text, truncated)
+    }
 
     fun show(
         project: Project,
@@ -53,11 +77,11 @@ object EzCrHunkPopup {
             rev to total
         }
 
-        val lineDesc = if (hunk.kind == HunkKind.DELETED) {
-            "L${hunk.currentStartLine + 1}"
-        } else {
-            "L${hunk.currentStartLine + 1}–${hunk.currentEndLine}"
-        }
+        val deleted = hunk.kind == HunkKind.DELETED
+        val start = (if (deleted) hunk.baseStartLine else hunk.currentStartLine) + 1
+        val end = if (deleted) hunk.baseEndLine else hunk.currentEndLine
+        val range = if (start == end) "L$start" else "L$start–L$end"
+        val lineDesc = EzCrBundle.msg(if (deleted) "popup.hunk.baseRange" else "popup.hunk.currentRange", range)
 
         val rootPanel = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
             border = JBUI.Borders.empty(8, 10)
@@ -110,23 +134,19 @@ object EzCrHunkPopup {
             }
             centerPanel.add(JBLabel(subHeaderText), BorderLayout.NORTH)
 
-            val snippetText = hunk.baseLines.mapIndexed { i, line ->
-                val baseLineNo = hunk.baseStartLine + i + 1
-                String.format("%4d | %s", baseLineNo, line)
-            }.joinToString("\n")
-
-            val textArea = JTextArea(snippetText).apply {
+            val preview = baselinePreview(hunk)
+            val textArea = JTextArea(preview.text, minOf(hunk.baseLines.size, 12), 64).apply {
                 isEditable = false
                 font = monoFont
                 background = scheme.defaultBackground
                 foreground = scheme.defaultForeground
                 border = JBUI.Borders.empty(6, 8)
+                caretPosition = 0
             }
-            val scrollPane = JBScrollPane(textArea).apply {
-                val rowsHeight = (minOf(hunk.baseLines.size.coerceAtLeast(1), 12) * 20) + 20
-                preferredSize = Dimension(JBUI.scale(520), JBUI.scale(rowsHeight))
+            centerPanel.add(JBScrollPane(textArea), BorderLayout.CENTER)
+            if (preview.truncated) {
+                centerPanel.add(JBLabel(EzCrBundle.msg("popup.hunk.previewLimited")), BorderLayout.SOUTH)
             }
-            centerPanel.add(scrollPane, BorderLayout.CENTER)
         }
         rootPanel.add(centerPanel, BorderLayout.CENTER)
 

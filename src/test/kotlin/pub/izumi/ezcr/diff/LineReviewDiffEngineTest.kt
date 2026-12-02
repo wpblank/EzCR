@@ -233,6 +233,46 @@ class LineReviewDiffEngineTest {
     }
 
     @Test
+    fun `a deletion belongs only to a selection touching either edge`() {
+        val snapshot = LineReviewDiffEngine.buildSnapshot(
+            repoRootPath = "/repo", relativePath = "review.txt",
+            baseline = ReviewBaseline("main"), baseRevision = "abcd", changeType = FileChangeType.MODIFIED,
+            baseText = "a\nb\nc\nremoved\nd\ne\nf", currentText = "a\nb\nc\nd\ne\nf",
+            reviewedLineKeys = emptySet(), reviewedDeletionKeys = emptySet()
+        )
+        val key = snapshot.hunks.single().deletionKey!!.serialize()
+        val reviewed = snapshot.copy(deletedHunkReviewed = mapOf(key to true))
+        for (selection in listOf(setOf(2), setOf(3), setOf(2, 3))) {
+            assertEquals(listOf(key), snapshot.selectedDeletionKeys(selection).toList())
+            assertTrue(snapshot.hasSelectedChanges(selection, LineDiffState.CHANGED_UNREVIEWED))
+            assertFalse(snapshot.hasSelectedChanges(selection, LineDiffState.CHANGED_REVIEWED))
+            assertTrue(reviewed.hasSelectedChanges(selection, LineDiffState.CHANGED_REVIEWED))
+        }
+        for (gap in listOf(setOf(0, 5), emptySet())) {
+            assertFalse(snapshot.hasSelectedChanges(gap))
+            assertFalse(reviewed.hasSelectedChanges(gap))
+        }
+    }
+
+    @Test
+    fun `migration preserves exact deletions first and leaves ambiguous duplicates unreviewed`() {
+        val hunks = LineReviewDiffEngine.computeHunks(
+            "a\nrepeat\nb\nc\nrepeat\nd\ne\nunique\nf", "a\nb\nc\nd\ne\nf"
+        )
+        val (first, second, unique) = hunks.map { it.deletionKey!! }
+        val exact = second.serialize()
+        val shifted = first.copy(hunkBaseStartLine = 100).serialize()
+        val shiftedUnique = unique.copy(hunkBaseStartLine = 101).serialize()
+        fun migrate(vararg previous: String) = LineReviewDiffEngine.migrateKeysOnBaseChange(
+            emptySet(), previous.toSet(), hunks
+        ).second
+
+        assertEquals(setOf(exact, unique.serialize()), migrate(exact, shiftedUnique))
+        assertEquals(setOf(unique.serialize()), migrate(shifted, shiftedUnique))
+        assertEquals(setOf(first.serialize(), exact), migrate(exact, shifted))
+    }
+
+    @Test
     fun `migrateKeysOnBaseChange preserves reviewed lines across upstream rebase`() {
         val oldBase = "a\nb\nold_target\nc\n"
         val oldCurr = "a\nb\nnew_target_1\nnew_target_2\nc\n"

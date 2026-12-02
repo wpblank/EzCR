@@ -306,17 +306,16 @@ object LineReviewDiffEngine {
             }
         }
 
-        val prevDeletionHashes = previousReviewedDeletionKeys
+        val (exact, shifted) = newHunks.mapNotNull { it.deletionKey }
+            .partition { it.serialize() in previousReviewedDeletionKeys }
+        val migratedDeletionKeys = exact.mapTo(LinkedHashSet()) { it.serialize() }
+        val remainingByHash = (previousReviewedDeletionKeys - migratedDeletionKeys)
             .mapNotNull { DeletionAnchorKey.deserialize(it)?.deletedContentHash }
-            .toSet()
-        val migratedDeletionKeys = LinkedHashSet<String>()
-        for (hunk in newHunks) {
-            val dKey = hunk.deletionKey ?: continue
-            val serialized = dKey.serialize()
-            if (previousReviewedDeletionKeys.contains(serialized) ||
-                prevDeletionHashes.contains(dKey.deletedContentHash)
-            ) {
-                migratedDeletionKeys.add(serialized)
+            .groupingBy { it }.eachCount()
+        for ((hash, candidates) in shifted.groupBy { it.deletedContentHash }) {
+            // If several identical deletions compete for fewer old marks, they need review again.
+            if (candidates.size <= remainingByHash.getOrDefault(hash, 0)) {
+                candidates.mapTo(migratedDeletionKeys) { it.serialize() }
             }
         }
 

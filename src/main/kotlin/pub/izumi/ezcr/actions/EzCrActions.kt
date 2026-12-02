@@ -10,7 +10,6 @@ import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.DumbAware
 import pub.izumi.ezcr.i18n.EzCrBundle
-import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrPreferences
@@ -59,19 +58,8 @@ class MarkLinesReviewedAction : AnAction(
         }
 
         val selected = EditorSelectionHelper.getSelectedLines(editor)
-        val minSel = selected.minOrNull() ?: 0
-        val maxSel = selected.maxOrNull() ?: 0
-
-        val hasUnreviewedInSelection = selected.any {
-            snap.lineStates[it] == LineDiffState.CHANGED_UNREVIEWED
-        } || snap.hunks.any { hunk ->
-            hunk.kind == HunkKind.DELETED &&
-                hunk.touchesSelectedRange(minSel, maxSel) &&
-                hunk.deletionKey?.let { snap.deletedHunkReviewed[it.serialize()] != true } == true
-        }
-
         e.presentation.isVisible = true
-        e.presentation.isEnabled = hasUnreviewedInSelection
+        e.presentation.isEnabled = snap.hasSelectedChanges(selected, LineDiffState.CHANGED_UNREVIEWED)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -112,19 +100,8 @@ class ReleaseLinesReviewAction : AnAction(
         }
 
         val selected = EditorSelectionHelper.getSelectedLines(editor)
-        val minSel = selected.minOrNull() ?: 0
-        val maxSel = selected.maxOrNull() ?: 0
-
-        val hasReviewedInSelection = selected.any {
-            snap.lineStates[it] == LineDiffState.CHANGED_REVIEWED
-        } || snap.hunks.any { hunk ->
-            hunk.kind == HunkKind.DELETED &&
-                hunk.touchesSelectedRange(minSel, maxSel) &&
-                hunk.deletionKey?.let { snap.deletedHunkReviewed[it.serialize()] == true } == true
-        }
-
         e.presentation.isVisible = true
-        e.presentation.isEnabled = hasReviewedInSelection
+        e.presentation.isEnabled = snap.hasSelectedChanges(selected, LineDiffState.CHANGED_REVIEWED)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -158,17 +135,8 @@ class ToggleLinesReviewAction : AnAction(
         }
         val vf = FileDocumentManager.getInstance().getFile(editor.document)
         val snap = vf?.let { EzCrProjectService.getInstance(project).getSnapshotForVirtualFile(it) }
-        val selected = EditorSelectionHelper.getSelectedLines(editor)
-        val minSel = selected.minOrNull() ?: 0
-        val maxSel = selected.maxOrNull() ?: 0
-
-        val hasChangedInSelection = snap != null && (
-            selected.any { snap.lineStates.containsKey(it) } ||
-                snap.hunks.any { it.kind == HunkKind.DELETED && it.touchesSelectedRange(minSel, maxSel) }
-            )
-
         e.presentation.isVisible = !e.isFromContextMenu || (snap?.isChanged == true)
-        e.presentation.isEnabled = hasChangedInSelection
+        e.presentation.isEnabled = snap?.hasSelectedChanges(EditorSelectionHelper.getSelectedLines(editor)) == true
     }
 
     override fun actionPerformed(e: AnActionEvent) {

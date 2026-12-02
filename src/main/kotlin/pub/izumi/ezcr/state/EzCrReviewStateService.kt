@@ -99,6 +99,7 @@ class EzCrReviewStateService : PersistentStateComponent<EzCrReviewStateService.R
         val scope = rootState.scopes.getOrPut(scopeId) { ScopeStateBean() }
         val bean = scope.files.getOrPut(relativePath) { FileStateBean() }
         bean.lastBaseBlobHash = baseBlobHash
+        bean.deletedFileReviewed = false
 
         val lineSet = LinkedHashSet(bean.reviewedLineKeys)
         lineSet.removeAll(lineKeysToRemove.toSet())
@@ -123,6 +124,7 @@ class EzCrReviewStateService : PersistentStateComponent<EzCrReviewStateService.R
         val scope = rootState.scopes.getOrPut(scopeId) { ScopeStateBean() }
         val bean = scope.files.getOrPut(relativePath) { FileStateBean() }
         bean.lastBaseBlobHash = newBaseBlobHash
+        bean.deletedFileReviewed = false
         bean.reviewedLineKeys = ArrayList(migratedLineKeys)
         bean.reviewedDeletionKeys = ArrayList(migratedDeletionKeys)
         pruneIfEmpty(scope, relativePath, bean)

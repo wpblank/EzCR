@@ -127,6 +127,9 @@ object EzCrBundle {
 
         // Gutter Hunk Popup
         "popup.hunk.title" to "对比基线 {0} · {1}",
+        "popup.hunk.baseRange" to "基线 {0}",
+        "popup.hunk.currentRange" to "工作区 {0}",
+        "popup.hunk.previewLimited" to "仅预览部分基线代码，打开完整 Diff 可查看全部内容。",
         "popup.hunk.stats" to "当前改动块已确认 {0} / {1}",
         "popup.hunk.deletedInfo" to "相对于基线 {0} 删除了 {1} 行代码",
         "popup.hunk.addedInfo" to "相对于基线 {0} 新增了 {1} 行代码（基线无原内容）",
@@ -306,6 +309,9 @@ object EzCrBundle {
 
         // Gutter Hunk Popup
         "popup.hunk.title" to "Baseline {0} · {1}",
+        "popup.hunk.baseRange" to "Baseline lines {0}",
+        "popup.hunk.currentRange" to "Working tree lines {0}",
+        "popup.hunk.previewLimited" to "Showing part of the baseline code. Open the full diff to see all changes.",
         "popup.hunk.stats" to "Reviewed {0} / {1} in this hunk",
         "popup.hunk.deletedInfo" to "{1} line(s) deleted compared to baseline {0}",
         "popup.hunk.addedInfo" to "{1} line(s) added compared to baseline {0} (absent in baseline)",

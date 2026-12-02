@@ -40,6 +40,8 @@
     - `EzCR: 标记为已 Review`（默认快捷键 `Alt + Shift + R`）
     - `EzCR: 释放 Review (恢复未审)`（默认快捷键 `Alt + Shift + U`）
     - 切换状态（`Alt + Shift + K`）、跳转下一处/上一处未审改动（`Alt + Shift + .` / `Alt + Shift + ,`）、与基线并排 Diff（`Alt + Shift + D`）
+- **多光标审阅**：每个光标或选区独立生效。选中删除位置的上一行或下一行，即可标记该删除块。
+- **删除预览**：点击边栏三角可查看被删代码在基线中的行号。大段代码或超长行会显示节选，可从弹窗打开完整 Diff。
 - **快捷键自定义**：在 `Settings -> Keymap` 中搜索 `EzCR`（或从 `Settings -> Tools -> EzCR Code Review` 一键跳转）即可自定义所有快捷键。
 
 ---

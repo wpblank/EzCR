@@ -99,19 +99,7 @@ data class DiffHunk(
     val currentLines: List<String>,
     val currentLineKeys: Map<Int, LineAnchorKey>,
     val deletionKey: DeletionAnchorKey? = null
-) {
-    fun touchesSelectedRange(selStartLine: Int, selEndLineInclusive: Int): Boolean {
-        return if (kind == HunkKind.DELETED) {
-            // A pure deletion anchored at currentStartLine is included if the user selects
-            // the line right above or at the deletion boundary.
-            val anchor = currentStartLine.coerceAtLeast(0)
-            val prev = (currentStartLine - 1).coerceAtLeast(0)
-            anchor in selStartLine..selEndLineInclusive || prev in selStartLine..selEndLineInclusive
-        } else {
-            currentStartLine <= selEndLineInclusive && (currentEndLine - 1) >= selStartLine
-        }
-    }
-}
+)
 
 /**
  * Immutable snapshot of line-level diff and review progress for a single file.
@@ -156,6 +144,26 @@ data class FileReviewSnapshot(
         get() = totalReviewableUnits > 0 && unreviewedUnits == 0
 
     fun stateForLine(line: Int): LineDiffState = lineStates[line] ?: LineDiffState.BASELINE
+
+    // A deletion lies between two current lines. Either adjacent line can select it.
+    fun selectedDeletionKeys(selectedLines: Set<Int>): Sequence<String> = hunks.asSequence()
+        .filter { it.kind == HunkKind.DELETED && (it.currentStartLine in selectedLines || it.currentStartLine - 1 in selectedLines) }
+        .mapNotNull { it.deletionKey?.serialize() }
+
+    fun hasSelectedChanges(selectedLines: Set<Int>, state: LineDiffState? = null): Boolean {
+        for (line in selectedLines) {
+            val lineState = lineStates[line] ?: continue
+            if (state == null || lineState == state) return true
+        }
+        return selectedDeletionKeys(selectedLines).any { key ->
+            val deletionState = if (deletedHunkReviewed[key] == true) {
+                LineDiffState.CHANGED_REVIEWED
+            } else {
+                LineDiffState.CHANGED_UNREVIEWED
+            }
+            state == null || deletionState == state
+        }
+    }
 
     /**
      * Returns all 0-based anchor lines of unreviewed hunks in ascending order.

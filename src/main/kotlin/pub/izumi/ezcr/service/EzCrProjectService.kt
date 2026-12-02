@@ -48,7 +48,6 @@ import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.DiffHunk
 import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.FileReviewSnapshot
-import pub.izumi.ezcr.model.HunkKind
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.model.ProjectReviewSummary
 import pub.izumi.ezcr.state.EzCrChangeListener
@@ -347,9 +346,14 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
     }
 
-    fun setLinesReviewed(file: VirtualFile, selectedLines: Set<Int>, reviewed: Boolean) {
-        if (selectedLines.isEmpty() || project.isDisposed) return
-        if (!latestSummary.hasActiveBaseline) return
+    fun setLinesReviewed(file: VirtualFile, selectedLines: Set<Int>, reviewed: Boolean) =
+        updateSelectedLines(file, selectedLines, reviewed)
+
+    fun toggleLinesReviewed(file: VirtualFile, selectedLines: Set<Int>) =
+        updateSelectedLines(file, selectedLines, reviewed = null)
+
+    private fun updateSelectedLines(file: VirtualFile, selectedLines: Set<Int>, reviewed: Boolean?) {
+        if (selectedLines.isEmpty() || project.isDisposed || !latestSummary.hasActiveBaseline) return
         val generation = publishedGeneration
         bgExecutor.submit {
             if (generation != refreshGeneration) return@submit
@@ -359,61 +363,27 @@ class EzCrProjectService(private val project: Project) : Disposable {
                     getSnapshotForVirtualFile(file)
                 } ?: return@submit
 
-            val minSel = selectedLines.minOrNull() ?: return@submit
-            val maxSel = selectedLines.maxOrNull() ?: return@submit
-
-            val lineKeys = LinkedHashSet<String>()
-            val delKeys = LinkedHashSet<String>()
-
+            val lineKeys = ArrayList<String>()
             for (hunk in snap.hunks) {
-                if (hunk.kind == HunkKind.DELETED) {
-                    if (hunk.touchesSelectedRange(minSel, maxSel)) {
-                        hunk.deletionKey?.let { delKeys.add(it.serialize()) }
+                val keys = hunk.currentLineKeys
+                if (keys.size <= selectedLines.size) {
+                    for ((line, key) in keys) {
+                        if (line in selectedLines) lineKeys.add(key.serialize())
                     }
                 } else {
                     for (line in selectedLines) {
-                        hunk.currentLineKeys[line]?.let { lineKeys.add(it.serialize()) }
+                        keys[line]?.let { lineKeys.add(it.serialize()) }
                     }
                 }
             }
+            val deletionKeys = snap.selectedDeletionKeys(selectedLines).toList()
+            if (lineKeys.isEmpty() && deletionKeys.isEmpty()) return@submit
 
-            if (lineKeys.isEmpty() && delKeys.isEmpty()) return@submit
-
+            val markReviewed = reviewed ?: snap.hasSelectedChanges(selectedLines, LineDiffState.CHANGED_UNREVIEWED)
             if (!isLive(snap)) return@submit
-            updateReviewKeys(snap, lineKeys, delKeys, reviewed)
+            updateReviewKeys(snap, lineKeys, deletionKeys, markReviewed)
             refreshSingleVirtualFileInternal(file)
         }
-    }
-
-    fun toggleLinesReviewed(file: VirtualFile, selectedLines: Set<Int>) {
-        if (selectedLines.isEmpty() || project.isDisposed) return
-        val snap = getSnapshotForVirtualFile(file)
-        if (snap == null) {
-            setLinesReviewed(file, selectedLines, true)
-            return
-        }
-        val minSel = selectedLines.minOrNull() ?: return
-        val maxSel = selectedLines.maxOrNull() ?: return
-
-        var hasUnreviewed = false
-        for (line in selectedLines) {
-            if (snap.lineStates[line] == LineDiffState.CHANGED_UNREVIEWED) {
-                hasUnreviewed = true
-                break
-            }
-        }
-        if (!hasUnreviewed) {
-            for (hunk in snap.hunks) {
-                if (hunk.kind == HunkKind.DELETED && hunk.touchesSelectedRange(minSel, maxSel)) {
-                    val dKey = hunk.deletionKey?.serialize()
-                    if (dKey != null && snap.deletedHunkReviewed[dKey] != true) {
-                        hasUnreviewed = true
-                        break
-                    }
-                }
-            }
-        }
-        setLinesReviewed(file, selectedLines, reviewed = hasUnreviewed)
     }
 
     fun setHunkReviewed(file: VirtualFile, snapshot: FileReviewSnapshot, hunk: DiffHunk, reviewed: Boolean) {
@@ -953,7 +923,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             currentText = currentText,
             reviewedLineKeys = record.reviewedLineKeys,
             reviewedDeletionKeys = record.reviewedDeletionKeys,
-            deletedFileReviewed = record.deletedFileReviewed,
+            deletedFileReviewed = record.deletedFileReviewed && record.lastBaseBlobHash == currentBaseHash,
             ignoreTrimWhitespace = ignoreTrimWhitespace
         )
     }

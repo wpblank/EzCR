@@ -54,6 +54,12 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.4</h3>
+            <ul>
+                <li>Mark or release only the changes touched by each caret or selection, including deletion boundaries.</li>
+                <li>Recheck ambiguous deletion blocks and changed deleted files when the baseline advances.</li>
+                <li>See baseline line numbers for deletions and open large changes in the full diff from a bounded gutter preview.</li>
+            </ul>
             <h3>0.3.3</h3>
             <ul>
                 <li>Follow the IDE interface language by default, or switch EzCR between Simplified Chinese and English in its settings.</li>
