@@ -123,7 +123,20 @@ class EzCrProjectService(private val project: Project) : Disposable {
         val conn = project.messageBus.connect(this)
 
         conn.subscribe(VcsRepositoryManager.VCS_REPOSITORY_MAPPING_UPDATED, VcsRepositoryMappingListener {
-            scheduleFullRefresh(0, settingsChanged = true)
+            // IDEA can publish a mapping event even when the Git repositories did not change.
+            // Invalidating a live comparison on those events clears review markers and actions.
+            synchronized(refreshLock) {
+                if (project.isDisposed) return@VcsRepositoryMappingListener
+                val repositories = EzCrGitService.getInstance(project).getRepositories()
+                val branches = repositories.associate { it.root.path to it.currentBranchName }
+                val replacedActiveRepository = repositories.any { repo ->
+                    repoBaselines[repo.root.path]?.let { it.repository !== repo } == true
+                }
+                if (branches != observedBranches || replacedActiveRepository) {
+                    observedBranches = branches
+                    scheduleFullRefresh(0, settingsChanged = true)
+                }
+            }
         })
         conn.subscribe(GitRepository.GIT_REPO_CHANGE, GitRepositoryChangeListener { repo ->
             synchronized(refreshLock) {

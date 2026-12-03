@@ -1,6 +1,7 @@
 package pub.izumi.ezcr.integration
 
 import com.intellij.DynamicBundle
+import com.intellij.dvcs.repo.VcsRepositoryManager
 import com.intellij.icons.AllIcons
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionGroup
@@ -985,6 +986,12 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 snapshot?.baseRevision == original && snapshot.hunks.singleOrNull()?.currentLines == listOf("third")
             }, 30)
             assertEquals(original.take(7), service.getLatestSummary().baseCommitShort)
+
+            vcs.directoryMappings = emptyList()
+            PlatformTestUtil.waitWithEventsDispatching("Removing the Git mapping must clear the comparison", {
+                service.isComparisonCurrent() && !service.getLatestSummary().hasGitRepo
+            }, 10)
+            assertTrue(service.getLatestSummary().files.isEmpty())
         } finally {
             settings.loadState(EzCrSettingsService.StateBean())
             EzCrReviewStateService.getInstance(project).loadState(EzCrReviewStateService.RootState())
@@ -1179,6 +1186,12 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             }
             val originalGutter = original.lineMarkerRenderer
             assertNotNull(originalGutter)
+
+            project.messageBus.syncPublisher(VcsRepositoryManager.VCS_REPOSITORY_MAPPING_UPDATED).mappingChanged()
+            assertTrue("An unchanged repository mapping invalidated the comparison", service.isComparisonCurrent())
+            assertNotNull(service.getSnapshotForVirtualFile(openedFiles.first()))
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertTrue("An unchanged repository mapping disposed the highlight", original.isValid)
 
             service.refreshSynchronouslyForTest()
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
