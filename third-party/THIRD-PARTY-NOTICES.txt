@@ -1,0 +1,10 @@
+JaCoCo Agent and Core 0.8.14
+Copyright (c) 2009, 2025 Mountainminds GmbH & Co. KG and Contributors.
+The accompanying JaCoCo components are distributed under the Eclipse Public
+License 2.0 (see EPL-2.0.html). Corresponding complete source code:
+https://github.com/jacoco/jacoco/archive/refs/tags/v0.8.14.tar.gz
+Upstream third-party notices for this release:
+https://github.com/jacoco/jacoco/blob/v0.8.14/org.jacoco.doc/docroot/doc/license.html
+
+The JARs also use or contain ObjectWeb ASM. See ASM-LICENSE.txt.
+The EzCR license does not limit rights granted by these components' licenses.

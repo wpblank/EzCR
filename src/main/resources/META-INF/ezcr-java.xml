@@ -1,0 +1,11 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceInterface="pub.izumi.ezcr.coverage.CoverageLauncher"
+                        serviceImplementation="pub.izumi.ezcr.coverage.java.JavaCoverageLauncher"/>
+        <runConfigurationExtension implementation="pub.izumi.ezcr.coverage.java.EzCrJavaRunExtension"/>
+    </extensions>
+    <projectListeners>
+        <listener class="pub.izumi.ezcr.coverage.java.CoverageExecutionListener"
+                  topic="com.intellij.execution.ExecutionListener"/>
+    </projectListeners>
+</idea-plugin>

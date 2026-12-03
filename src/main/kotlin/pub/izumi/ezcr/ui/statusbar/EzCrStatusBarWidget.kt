@@ -16,6 +16,9 @@ import com.intellij.openapi.wm.StatusBarWidgetFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.impl.status.EditorBasedStatusBarPopup
 import kotlinx.coroutines.CoroutineScope
+import pub.izumi.ezcr.coverage.CoverageListener
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+import pub.izumi.ezcr.coverage.EzCrDisplayMode
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
@@ -63,10 +66,16 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
                 update()
             }
         })
+        connection.subscribe(CoverageListener.TOPIC, CoverageListener { update() })
         connection.subscribe(EzCrRefreshListener.TOPIC, EzCrRefreshListener { update() })
     }
 
     override fun getWidgetState(file: VirtualFile?): WidgetState {
+        val coverage = EzCrCoverageService.getInstance(project)
+        if (coverage.mode == EzCrDisplayMode.COVERAGE) {
+            return WidgetState(EzCrBundle.msg("coverage.phase.${coverage.phase.name.lowercase()}"),
+                EzCrBundle.msg("coverage.mode.traffic"), true)
+        }
         val service = EzCrProjectService.getInstance(project)
         service.refreshProgress?.let { progress ->
             return if (progress.totalFiles == null) {
@@ -105,7 +114,8 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
     override fun createPopup(context: DataContext): ListPopup {
         val group = DefaultActionGroup()
 
-        if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
+        if (EzCrCoverageService.getInstance(project).mode == EzCrDisplayMode.REVIEW &&
+            EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(object : AnAction(EzCrBundle.msg("tw.nextUnreviewed")) {
                 override fun actionPerformed(e: AnActionEvent) {
                     EzCrProjectService.getInstance(project).navigateUnreviewed(null, forward = true)
@@ -125,7 +135,8 @@ class EzCrStatusBarWidget(project: Project, scope: CoroutineScope) :
         group.addSeparator()
         group.add(branchSubmenu)
 
-        if (EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
+        if (EzCrCoverageService.getInstance(project).mode == EzCrDisplayMode.REVIEW &&
+            EzCrProjectService.getInstance(project).getLatestSummary().hasActiveBaseline) {
             group.add(ActionManager.getInstance().getAction("EzCR.ToggleReviewHighlighting"))
             group.add(object : AnAction(EzCrBundle.msg("tw.refresh")) {
                 override fun actionPerformed(e: AnActionEvent) {

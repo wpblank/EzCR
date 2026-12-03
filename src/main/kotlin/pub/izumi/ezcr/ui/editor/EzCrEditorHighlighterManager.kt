@@ -20,7 +20,12 @@ import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
+import pub.izumi.ezcr.coverage.CoverageLine
+import pub.izumi.ezcr.coverage.CoverageListener
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+import pub.izumi.ezcr.coverage.EzCrDisplayMode
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.DiffHunk
 import pub.izumi.ezcr.model.FileReviewSnapshot
@@ -63,7 +68,8 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         val background: Color?,
         val gutter: Color?,
         val stripe: Color?,
-        val reviewed: Boolean
+        val reviewed: Boolean,
+        val traffic: CoverageLine? = null
     )
 
     private data class HighlightKey(val start: Int, val end: Int, val layer: Int, val style: HighlightStyle)
@@ -100,6 +106,7 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             }
         })
 
+        project.messageBus.connect(this).subscribe(CoverageListener.TOPIC, CoverageListener(::refreshAllEditors))
         refreshAllEditors()
     }
 
@@ -137,7 +144,18 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         val settings = EzCrPreferences.getInstance().currentState
         val doc = editor.document
         val file = FileDocumentManager.getInstance().getFile(doc)
-        if (!settings.highlightingEnabled || file == null || doc.lineCount == 0) {
+        if (file == null || doc.lineCount == 0) {
+            clearHighlighters(editor)
+            return
+        }
+        val traffic = EzCrCoverageService.getInstance(project)
+        val coverageMode = traffic.mode == EzCrDisplayMode.COVERAGE
+        if (!coverageMode && !settings.highlightingEnabled) {
+            clearHighlighters(editor)
+            return
+        }
+        val coverage = if (coverageMode && kind != EditorKind.DIFF) traffic.reportFor(file) else null
+        if (coverageMode && coverage == null) {
             clearHighlighters(editor)
             return
         }
@@ -177,6 +195,11 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             stripe = null,
             reviewed = true
         )
+        val coverageHit = if (coverageMode) HighlightStyle(
+            background = if (drawBackground) JBColor(EzCrColors.DEFAULT_REVIEWED_BG_LIGHT, EzCrColors.DEFAULT_REVIEWED_BG_DARK) else null,
+            gutter = if (drawGutter) JBColor(EzCrColors.DEFAULT_REVIEWED_GUTTER_LIGHT, EzCrColors.DEFAULT_REVIEWED_GUTTER_DARK) else null,
+            stripe = null, reviewed = false, traffic = CoverageLine.EXECUTED
+        ) else null
         val pendingDeletion = pending.copy(background = null)
         val reviewedDeletion = reviewed.copy(background = null)
         val pendingTooltip = if (drawStripe) EzCrBundle.msg("state.unreviewed") else null
@@ -186,6 +209,7 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             if (style.background == null && style.gutter == null && style.stripe == null) return
             val tooltip = when {
                 style.stripe == null -> null
+                style.traffic == CoverageLine.MISSED -> EzCrBundle.msg("coverage.missed")
                 hunk.kind == HunkKind.DELETED -> pendingDeletionTooltip
                 else -> pendingTooltip
             }
@@ -200,7 +224,9 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
             val attrs = style.background?.let { TextAttributes().apply { backgroundColor = it } }
             val marker = markup.addRangeHighlighter(start, end, layer, attrs, HighlighterTargetArea.LINES_IN_RANGE)
             if (style.gutter != null) {
-                marker.lineMarkerRenderer = EzCrGutterRenderer(
+                marker.lineMarkerRenderer = if (style.traffic != null) {
+                    CoverageGutterRenderer(style.gutter, style.traffic)
+                } else EzCrGutterRenderer(
                     project, file, snapshot, hunk, style.gutter, hunk.kind == HunkKind.DELETED, style.reviewed
                 )
             }
@@ -212,6 +238,25 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
         }
 
         for (hunk in snapshot.hunks) {
+            if (coverage != null) {
+                if (hunk.kind == HunkKind.DELETED) continue
+                val until = minOf(hunk.currentEndLine, doc.lineCount)
+                var line = hunk.currentStartLine
+                while (line < until) {
+                    val state = coverage.state(line)
+                    var end = line + 1
+                    while (end < until && coverage.state(end) == state) end++
+                    val style = when (state) {
+                        CoverageLine.EXECUTED -> coverageHit
+                        CoverageLine.MISSED -> pending.copy(traffic = state)
+                        CoverageLine.UNKNOWN -> null
+                    }
+                    if (style != null) updateRange(doc.getLineStartOffset(line), doc.getLineEndOffset(end - 1),
+                        LINE_BG_LAYER, style, hunk)
+                    line = end
+                }
+                continue
+            }
             if (hunk.kind == HunkKind.DELETED) {
                 if (!drawGutter && !drawStripe) continue
                 val dKey = hunk.deletionKey?.serialize() ?: continue
@@ -271,6 +316,26 @@ class EzCrEditorHighlighterManager(private val project: Project) : Disposable {
                 clearHighlighters(editor)
             }
         }
+    }
+
+    private class CoverageGutterRenderer(
+        private val color: Color, private val state: CoverageLine
+    ) : ActiveGutterRenderer, LineMarkerRendererEx {
+        override fun getPosition(): LineMarkerRendererEx.Position = LineMarkerRendererEx.Position.LEFT
+        override fun paint(editor: Editor, g: Graphics, r: Rectangle) {
+            val paint = g.create()
+            try {
+                paint.color = color
+                paint.fillRoundRect(r.x + JBUI.scale(1), r.y, JBUI.scale(4), r.height, JBUI.scale(2), JBUI.scale(2))
+            } finally {
+                paint.dispose()
+            }
+        }
+        override fun getTooltipText() = EzCrBundle.msg(
+            if (state == CoverageLine.EXECUTED) "coverage.executed" else "coverage.missed"
+        )
+        override fun canDoAction(editor: Editor, e: MouseEvent): Boolean = false
+        override fun doAction(editor: Editor, e: MouseEvent) = Unit
     }
 
     private class EzCrGutterRenderer(

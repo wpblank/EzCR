@@ -18,7 +18,17 @@
    - **纯删除块** (`HunkKind.DELETED`)：行号左侧三角标记（橙色未审 / 绿色已审），点击弹窗可预览被删基线代码并一键标记或打开完整并排 Diff。
 4. **行级 / 块级 / 文件级 / 目录级操作**：支持编辑器单行或多行框选右键与快捷键标记/释放/切换 Review 状态、跨文件跳转下一处/上一处未审改动，以及在 `EzCR` 工具窗口中以平铺列表或目录树视图批量操作。
 
-每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时绑定开发分支和基线。分支基线跟随该引用的最新提交，提交基线保存完整 SHA。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。删除项目会清除该仓库、该开发分支在所有基线下的本地 Review 记录。
+每个仓库的每个本地开发分支对应一个 Review 项目。项目创建时绑定开发分支和基线。分支基线跟随该引用的最新提交，提交基线保存完整 SHA。工具窗口按项目选择展示范围，检出分支决定可读取的工作区。删除项目会清除该仓库、该开发分支的本地 Review 及流量覆盖记录。流量覆盖由项目本地工作区独立持久化，不能与已审状态混写。
+
+### 核心诉求：把人工 Review 和接口联调覆盖分开
+
+EzCR 面向「先跑应用验证、再集中 Review」的工作流：对比选定的 Git 基线，只关注本次改动；联调时看哪些改动行已经执行、哪些还要补测，Review 时独立标记哪些改动已读。**跑到不等于看过，看过也不等于跑到。**
+
+- **互斥展示**：工具窗口在「Review」和「流量覆盖」之间切换，一次只展示一套编辑器高亮和状态。切换视图不改变已审进度，也不启停采集。流量覆盖中的绿色表示已执行，琥珀色表示确认未执行；无法验证的行保持原样，不计入「只看未执行」。
+- **自动采集，不要求开始/结束记录**：检出的分支有启用采集的 EzCR Review 项目时，IDEA 直接启动的本地 Java Debug 自动挂载 JaCoCo（普通 Debug 和「覆盖 Debug」均可）。不修改业务项目的构建配置或原运行配置；Debug 期间后台持续采样，即使正在看 Review。数据反映 JVM 执行，包含启动、后台任务和接口调用，不代表某个单独请求。
+- **历史随项目保存**：在项目本地工作区单独保存覆盖历史（通常是 `.idea/workspace.xml`），按仓库、开发分支、基线、文件路径和源码版本隔离。同一版本执行过就继续保留绿色；不能把旧版本的覆盖套到修改过的源码上。结束 Debug 或关闭 IDEA 不删历史，下次打开/调试可继续查看和累计。
+- **清除和删除的边界**：「清除覆盖数据」只清空并暂停所选项目的覆盖，不影响 Review 记录或其他项目；恢复从下一次 Debug 生效。删除 Review 项目则同时删除它的 Review 和覆盖数据。清除或删除前启动的采集不能回填旧数据。
+- **当前范围**：仅实现 IDEA 直接启动的本地 Java Debug，JaCoCo 只监听本机回环；非 Java IDE 的 Review 功能不依赖 Java 插件。远程 Debug、托管环境远程采集、WSL、容器和 HotSwap 暂不纳入。
 
 ### 核心设计原则（不可违背）
 - **只读访问 Git**：
@@ -172,7 +182,7 @@ src/
 - 如增删 `plugin.xml` 中的 Action ID，请同步更新 `EditorSelectionAndPlatformIntegrationTest.testPluginIdActionsAndServicesAreRegistered`。
 
 ### 新增配置项或持久化状态
-- 持久化字段添加到 `EzCrPreferences.StateBean`、`EzCrSettingsService.StateBean` 或 `EzCrReviewStateService` 的 `*Bean` 类中，必须是带默认值的 `var` 属性，供 IntelliJ XML 序列化器读写。
+- 持久化字段添加到 `EzCrPreferences.StateBean`、`EzCrSettingsService.StateBean`、`EzCrReviewStateService` 的 `*Bean` 类或流量覆盖专用的 `CoverageHistory` 中，必须是带默认值的 `var` 属性，供 IntelliJ XML 序列化器读写。
 - 仅影响 UI 展示、无需重跑 Git Diff 的配置（如 `fileListViewMode`），应提供独立 setter（参考 `setFileListViewMode`），不要走会广播 `onSettingsChanged()` 触发全量刷新的 `updateSettings`。
 
 ### 修改 Git 命令调用 (`EzCrGitService.kt`)
@@ -190,7 +200,7 @@ src/
 
 ### 版本发布清单
 
-1. 每次新增插件功能，必须在同一次改动中递增 `gradle.properties` 的 `pluginVersion`。
+1. 新增插件功能时，必须在同一次改动中递增 `gradle.properties` 的 `pluginVersion`。修复或调整只要需要交付可安装的插件包（含测试包），也必须在打包前递增版本号；一般递增补丁版本（例如 `0.3.5` → `0.3.6`）。不要用已交付的版本号打包不同内容。
 2. 在 `build.gradle.kts` 的 `changeNotes` 中为新版本记录用户可见的变化，并按需更新 `README.md`。
 3. 执行 `./gradlew clean test buildPlugin` 验证测试全绿且生成 `build/distributions/ezcr-<version>.zip`。
 4. 如涉及平台 API 改动，额外执行 `./gradlew verifyPlugin` 检查兼容性。

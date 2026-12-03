@@ -29,6 +29,9 @@ import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.ui.JBUI
+import pub.izumi.ezcr.coverage.CoverageListener
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+import pub.izumi.ezcr.coverage.EzCrDisplayMode
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.BaselineRefreshProgress
@@ -132,6 +135,26 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             layoutStrategy = ToolbarLayoutStrategy.AUTOLAYOUT_STRATEGY
         }
 
+    private val coverage = EzCrCoverageService.getInstance(project)
+    private val coveragePanel = EzCrCoveragePanel(project, { displayedProject }, ::showProjectMenu)
+    private val modeLayout = CardLayout()
+    private val modeContainer = JPanel(modeLayout)
+    private val reviewModeButton = javax.swing.JToggleButton().apply {
+        addActionListener { coverage.setMode(EzCrDisplayMode.REVIEW) }
+    }
+    private val coverageModeButton = javax.swing.JToggleButton().apply {
+        addActionListener { coverage.setMode(EzCrDisplayMode.COVERAGE) }
+    }
+
+    private fun renderDisplayMode() {
+        reviewModeButton.text = EzCrBundle.msg("coverage.mode.review")
+        coverageModeButton.text = EzCrBundle.msg("coverage.mode.traffic")
+        reviewModeButton.isSelected = coverage.mode == EzCrDisplayMode.REVIEW
+        coverageModeButton.isSelected = coverage.mode == EzCrDisplayMode.COVERAGE
+        modeLayout.show(modeContainer, coverage.mode.name)
+        if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
+    }
+
     init {
         arrangeHeader()
         viewCardLayout.show(viewContainer, currentViewMode.name)
@@ -140,7 +163,18 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             add(header, BorderLayout.NORTH)
             add(viewContainer, BorderLayout.CENTER)
         }
-        setContent(mainPanel)
+        modeContainer.add(mainPanel, EzCrDisplayMode.REVIEW.name)
+        modeContainer.add(coveragePanel, EzCrDisplayMode.COVERAGE.name)
+        val modes = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEADING, 4, 2)).apply {
+            javax.swing.ButtonGroup().apply { add(reviewModeButton); add(coverageModeButton) }
+            add(reviewModeButton)
+            add(coverageModeButton)
+        }
+        setContent(JPanel(BorderLayout()).apply {
+            add(modes, BorderLayout.NORTH)
+            add(modeContainer, BorderLayout.CENTER)
+        })
+        renderDisplayMode()
 
         ListSpeedSearch.installOn(fileList) { it.relativePath }
         TreeSpeedSearch.installOn(fileTree, true) { path ->
@@ -157,6 +191,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         installTreeInteractions()
 
         val connection = project.messageBus.connect(this)
+        connection.subscribe(CoverageListener.TOPIC, CoverageListener(::renderDisplayMode))
         connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onFileListViewModeChanged(mode: FileListViewMode) {
                 applyViewMode(mode)
@@ -167,14 +202,17 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             }
 
             override fun onReviewSummaryUpdated() {
+                if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
                 rebuildView()
             }
 
             override fun onSettingsChanged() {
+                renderDisplayMode()
                 rebuildView()
             }
 
             override fun onLanguageChanged() {
+                renderDisplayMode()
                 rebuildView()
                 actionToolbar.updateActionsAsync()
             }
@@ -659,20 +697,16 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         singleFileSnapshot: FileReviewSnapshot?,
         selectedSnapshots: List<FileReviewSnapshot>
     ) {
-        val popupGroup = DefaultActionGroup().apply {
-            if (singleFileSnapshot != null) {
-                add(object : AnAction(EzCrBundle.msg("tw.jumpFirstUnreviewed")) {
-                    override fun actionPerformed(e: AnActionEvent) {
-                        EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(singleFileSnapshot)
-                    }
-                })
-                add(object : AnAction(EzCrBundle.msg("tw.openDiff")) {
-                    override fun actionPerformed(e: AnActionEvent) {
-                        EzCrProjectService.getInstance(project).openDiffWithBase(singleFileSnapshot)
-                    }
-                })
-                addSeparator()
-            }
+        val popupMenu = ActionManager.getInstance()
+            .createActionPopupMenu("EzCR.FileListPopup", snapshotPopupGroup(singleFileSnapshot, selectedSnapshots))
+        popupMenu.component.show(comp, x, y)
+    }
+
+    internal fun snapshotPopupGroup(
+        singleFileSnapshot: FileReviewSnapshot?,
+        selectedSnapshots: List<FileReviewSnapshot>
+    ): DefaultActionGroup =
+        DefaultActionGroup().apply {
             add(object : AnAction(EzCrBundle.msg("tw.markSelectedFiles")) {
                 override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
                 override fun update(e: AnActionEvent) {
@@ -693,12 +727,20 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
                     EzCrProjectService.getInstance(project).setSnapshotsReviewed(selectedSnapshots, reviewed = false)
                 }
             })
+            if (singleFileSnapshot != null) {
+                addSeparator()
+                add(object : AnAction(EzCrBundle.msg("tw.jumpFirstUnreviewed")) {
+                    override fun actionPerformed(e: AnActionEvent) {
+                        EzCrProjectService.getInstance(project).openSnapshotAndJumpToUnreviewed(singleFileSnapshot)
+                    }
+                })
+                add(object : AnAction(EzCrBundle.msg("tw.openDiff")) {
+                    override fun actionPerformed(e: AnActionEvent) {
+                        EzCrProjectService.getInstance(project).openDiffWithBase(singleFileSnapshot)
+                    }
+                })
+            }
         }
-
-        val popupMenu = ActionManager.getInstance()
-            .createActionPopupMenu("EzCR.FileListPopup", popupGroup)
-        popupMenu.component.show(comp, x, y)
-    }
 
     internal fun projectMenu() = ReviewProjectUi.projectMenu(project, displayedProject, ::selectProject)
 
@@ -775,6 +817,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
         displayedProject = entry
         displayedSummary = summary
+        if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
         val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.size > 1) "projects.all" else "projects.select")
         projectButton.text = "$label ▾"
         projectButton.toolTipText = entry?.let { "${it.displayName()} · ${it.repoRoot}" } ?: EzCrBundle.msg("projects.select")

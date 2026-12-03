@@ -6,6 +6,9 @@ import com.intellij.ide.projectView.ProjectViewNode
 import com.intellij.ide.projectView.ProjectViewNodeDecorator
 import com.intellij.openapi.project.Project
 import com.intellij.ui.SimpleTextAttributes
+import pub.izumi.ezcr.coverage.CoverageListener
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+import pub.izumi.ezcr.coverage.EzCrDisplayMode
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
@@ -31,6 +34,7 @@ class EzCrProjectViewNodeDecorator : ProjectViewNodeDecorator {
 
         ensureSubscribed(project)
 
+        if (EzCrCoverageService.getInstance(project).mode != EzCrDisplayMode.REVIEW) return
         if (!EzCrPreferences.getInstance().currentState.decorateProjectTree) return
 
         val vf = node.virtualFile ?: return
@@ -59,7 +63,11 @@ class EzCrProjectViewNodeDecorator : ProjectViewNodeDecorator {
     private fun ensureSubscribed(project: Project) {
         if (!subscribedProjects.add(project)) return
         val service = EzCrProjectService.getInstance(project)
-        project.messageBus.connect(service).subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
+        val connection = project.messageBus.connect(service)
+        connection.subscribe(CoverageListener.TOPIC, CoverageListener {
+            if (!project.isDisposed) ProjectView.getInstance(project)?.refresh()
+        })
+        connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onReviewSummaryUpdated() {
                 if (!project.isDisposed) {
                     ProjectView.getInstance(project)?.refresh()

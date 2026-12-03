@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
+import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 
 plugins {
     alias(libs.plugins.kotlin)
@@ -26,12 +27,21 @@ repositories {
     }
 }
 
+val ezcrJacocoVersion = "0.8.14"
+val ezcrJacocoAgent by configurations.creating {
+    isTransitive = false
+    isCanBeConsumed = false
+}
+
 dependencies {
+    ezcrJacocoAgent("org.jacoco:org.jacoco.agent:$ezcrJacocoVersion:runtime")
+    implementation("org.jacoco:org.jacoco.core:$ezcrJacocoVersion")
     intellijPlatform {
         intellijIdeaCommunity(providers.gradleProperty("platformVersion")) {
             useInstaller = false
         }
         bundledPlugin("Git4Idea")
+        bundledPlugin("com.intellij.java")
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
     testImplementation(libs.junit)
@@ -54,6 +64,26 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.9</h3>
+            <ul>
+                <li>Collect coverage continuously and keep it across Debug launches per Review project.</li>
+                <li>Clear and pause coverage independently for each Review project.</li>
+            </ul>
+            <h3>0.3.8</h3>
+            <ul>
+                <li>Finish a recording and keep the final coverage snapshot without stopping the application.</li>
+                <li>Improve coverage launch and refresh diagnostics and recognize local Spring Boot configurations.</li>
+            </ul>
+            <h3>0.3.7</h3>
+            <ul>
+                <li>Switch between Review and Traffic Coverage without mixing their editor decorations.</li>
+                <li>Record local Java Debug coverage and refresh changed-line hits without stopping the application.</li>
+            </ul>
+            <h3>0.3.6</h3>
+            <ul>
+                <li>Put Mark Selected File(s) Reviewed first in the EzCR file context menu, ahead of open and compare actions.</li>
+                <li>Preserve the active comparison when IntelliJ repeats an unchanged Git repository mapping notification.</li>
+            </ul>
             <h3>0.3.5</h3>
             <ul>
                 <li>Scan filenames and aligned review counts in the file list, with paths and line changes on a second line.</li>
@@ -130,4 +160,25 @@ intellijPlatform {
     }
 
     buildSearchableOptions = false
+}
+
+tasks.withType<PrepareSandboxTask>().configureEach {
+    from(ezcrJacocoAgent) {
+        into("${intellijPlatform.projectName.get()}/coverage")
+        rename { "jacocoagent.jar" }
+    }
+    from("third-party") {
+        into("${intellijPlatform.projectName.get()}/third-party")
+    }
+}
+
+tasks.test {
+    dependsOn(ezcrJacocoAgent)
+    val fixtureJdk = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "-Dezcr.jacoco.agent=${ezcrJacocoAgent.singleFile.absolutePath}",
+            "-Dezcr.fixture.jdk=${fixtureJdk.get().metadata.installationPath.asFile.absolutePath}"
+        )
+    })
 }

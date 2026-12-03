@@ -13,6 +13,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.ex.ActionUtil
@@ -57,8 +58,11 @@ import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.FileChangeType
+import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.model.UiLanguage
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+import pub.izumi.ezcr.coverage.EzCrDisplayMode
 import pub.izumi.ezcr.service.EzCrProjectService
 import pub.izumi.ezcr.state.EzCrChangeListener
 import pub.izumi.ezcr.state.EzCrRefreshListener
@@ -91,6 +95,38 @@ import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.TreePath
 
 class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
+
+    fun testToolWindowFileMenuPutsReviewActionsBeforeOpenActions() {
+        val snapshot = FileReviewSnapshot(
+            repoRootPath = "/repo",
+            relativePath = "first.txt",
+            changeType = FileChangeType.MODIFIED,
+            baseline = ReviewBaseline("main"),
+            baseRevision = "",
+            baseBlobHash = "",
+            hunks = emptyList(),
+            lineStates = mapOf(0 to LineDiffState.CHANGED_UNREVIEWED),
+            deletedHunkReviewed = emptyMap()
+        )
+        val panel = EzCrToolWindowPanel(project)
+        try {
+            // IntelliJ removes mnemonic markers (such as &) from presentation text.
+            fun menuText(key: String): String? = Presentation().apply { text = EzCrBundle.msg(key) }.text
+            val reviewActions = listOf(menuText("tw.markSelectedFiles"), menuText("tw.releaseSelectedFiles"))
+            fun menuEntries(single: FileReviewSnapshot?, selected: List<FileReviewSnapshot>): List<String?> =
+                panel.snapshotPopupGroup(single, selected).getChildren(null).map {
+                    if (it is Separator) null else it.templatePresentation.text
+                }
+
+            assertEquals(
+                reviewActions + listOf(null, menuText("tw.jumpFirstUnreviewed"), menuText("tw.openDiff")),
+                menuEntries(snapshot, listOf(snapshot))
+            )
+            assertEquals(reviewActions, menuEntries(null, listOf(snapshot, snapshot.copy(relativePath = "second.txt"))))
+        } finally {
+            Disposer.dispose(panel)
+        }
+    }
 
     fun testPluginIdActionsAndServicesAreRegistered() {
         val pluginDescriptor = PluginManagerCore.getPlugin(PluginId.getId("pub.izumi.ezcr"))
@@ -722,6 +758,18 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 .toSet()
             assertTrue(bgRgbs.contains(EzCrColors.reviewedLineBackground().rgb))
             assertTrue(bgRgbs.contains(EzCrColors.unreviewedLineBackground().rgb))
+
+            val coverage = EzCrCoverageService.getInstance(project)
+            coverage.setMode(EzCrDisplayMode.COVERAGE)
+            assertFalse(editor.markupModel.allHighlighters.any {
+                it.errorStripeTooltip == EzCrBundle.msg("state.unreviewed") ||
+                    it.getTextAttributes(editor.colorsScheme)?.backgroundColor?.rgb in bgRgbs
+            })
+            assertEquals(snap1.lineStates, coordinator.getSnapshotForVirtualFile(orderVf)!!.lineStates)
+            coverage.setMode(EzCrDisplayMode.REVIEW)
+            assertTrue(editor.markupModel.allHighlighters.any {
+                it.getTextAttributes(editor.colorsScheme)?.backgroundColor == EzCrColors.reviewedLineBackground()
+            })
 
             // 8. Release review on line 3 -> line 2 stays Reviewed, line 3 returns to Unreviewed
             coordinator.setLinesReviewed(orderVf, setOf(3), reviewed = false)

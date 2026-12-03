@@ -1,5 +1,7 @@
 package pub.izumi.ezcr.service
 
+import pub.izumi.ezcr.coverage.EzCrCoverageService
+
 import com.intellij.dvcs.repo.VcsRepositoryManager
 import com.intellij.dvcs.repo.VcsRepositoryMappingListener
 import com.intellij.diff.DiffContentFactory
@@ -231,6 +233,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
         if (project.isDisposed) return
         bgExecutor.submit {
             if (EzCrSettingsService.getInstance(project).deleteProject(entry)) {
+                EzCrCoverageService.getInstance(project).clear(entry, deleted = true)
                 scheduleFullRefresh(0, settingsChanged = true)
             } else {
                 notifyInfo(EzCrBundle.msg("projects.changed"))
@@ -247,6 +250,13 @@ class EzCrProjectService(private val project: Project) : Disposable {
         }
 
     fun getLatestSummary(): ProjectReviewSummary = latestSummary
+
+    internal fun activeCoverageProjects(): List<ReviewProject> {
+        val settings = EzCrSettingsService.getInstance(project)
+        return EzCrGitService.getInstance(project).getRepositories().mapNotNull {
+            settings.projectFor(it.root.path, it.currentBranchName)
+        }
+    }
 
     fun summaryForProject(entry: ReviewProject, repo: GitRepository?): ProjectReviewSummary = synchronized(refreshLock) {
         val root = entry.repoRoot
@@ -956,6 +966,7 @@ class EzCrProjectService(private val project: Project) : Disposable {
             if (project.isDisposed) return@invokeLater
             EzCrEditorHighlighterManager.getInstance(project).refreshAllEditors()
             project.messageBus.syncPublisher(EzCrChangeListener.TOPIC).onReviewSummaryUpdated()
+            EzCrCoverageService.getInstance(project).restore()
         }, ModalityState.any())
     }
 
