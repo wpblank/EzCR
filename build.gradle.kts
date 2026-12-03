@@ -64,6 +64,11 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.10</h3>
+            <ul>
+                <li>Ordinary Debug continues with the original JVM arguments when EzCR cannot attach its coverage agent.</li>
+                <li>Coverage controls follow the selected Review project. Search files by path and distinguish unknown coverage from fully executed changes in the filtered list.</li>
+            </ul>
             <h3>0.3.9</h3>
             <ul>
                 <li>Collect coverage continuously and keep it across Debug launches per Review project.</li>

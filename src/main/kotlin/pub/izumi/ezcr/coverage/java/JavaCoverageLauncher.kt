@@ -117,7 +117,7 @@ internal class JavaCoverageLauncher(private val project: Project) : CoverageLaun
     }
 }
 
-/** Applies only to the transient Java Debug launch made explicitly from EzCR. */
+/** Adds the agent to eligible automatic and explicitly requested Debug launches. */
 internal class EzCrJavaRunExtension : RunConfigurationExtension() {
     override fun isApplicableFor(configuration: RunConfigurationBase<*>) =
         configuration.getUserData(JavaCoverageLauncher.SESSION_KEY) != null ||
@@ -131,20 +131,28 @@ internal class EzCrJavaRunExtension : RunConfigurationExtension() {
         configuration: T, params: JavaParameters, runnerSettings: RunnerSettings?, executor: Executor
     ) {
         if (executor.id != DefaultDebugExecutor.EXECUTOR_ID) return
-        val session = configuration.getUserData(JavaCoverageLauncher.SESSION_KEY)
-            ?: configuration.getUserData(JavaCoverageLauncher.AUTO_KEY) ?: return
-        if (!EzCrCoverageService.getInstance(configuration.project).isLaunching(session)) return
+        val explicitSession = configuration.getUserData(JavaCoverageLauncher.SESSION_KEY)
+        val session = explicitSession ?: configuration.getUserData(JavaCoverageLauncher.AUTO_KEY) ?: return
+        val service = EzCrCoverageService.getInstance(configuration.project)
+        if (!service.isLaunching(session)) return
+
+        fun skipCoverage(reason: String) {
+            if (explicitSession == null) configuration.putUserData(JavaCoverageLauncher.AUTO_KEY, null)
+            service.launchFailed(session, reason)
+            if (explicitSession != null) throw ExecutionException(EzCrBundle.msg(reason))
+        }
+
         val jdkHome = params.jdk?.homePath?.replace('\\', '/')?.lowercase().orEmpty()
         if (jdkHome.startsWith("//wsl$/") || jdkHome.startsWith("//wsl.localhost/")) {
-            throw ExecutionException(EzCrBundle.msg("coverage.error.wsl"))
+            return skipCoverage("coverage.error.wsl")
         }
         val installPath = PluginManagerCore.getPlugin(PluginId.getId("pub.izumi.ezcr"))?.pluginPath
         val agent = installPath?.resolve("coverage/jacocoagent.jar")
         if (agent == null || !Files.isRegularFile(agent) || agent.toString().contains('=')) {
-            throw ExecutionException(EzCrBundle.msg("coverage.error.agent"))
+            return skipCoverage("coverage.error.agent")
         }
         if (params.vmParametersList.list.any { it.startsWith("-javaagent:") && it.contains("jacoco", ignoreCase = true) }) {
-            throw ExecutionException(EzCrBundle.msg("coverage.error.duplicate"))
+            return skipCoverage("coverage.error.duplicate")
         }
         params.vmParametersList.add(session.agentArgument(agent))
         session.classPaths = params.classPath.pathList.mapNotNull {

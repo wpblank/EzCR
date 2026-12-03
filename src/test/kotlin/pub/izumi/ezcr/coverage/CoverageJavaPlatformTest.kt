@@ -37,6 +37,9 @@ import com.intellij.execution.application.ApplicationConfiguration
 import com.intellij.execution.configurations.JavaParameters
 import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.ui.components.JBList
+import com.intellij.util.ui.UIUtil
+import pub.izumi.ezcr.ui.toolwindow.EzCrCoveragePanel
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -71,7 +74,10 @@ class CoverageJavaPlatformTest : BasePlatformTestCase() {
                         request.close();
                     });
                     server.start();
-                    java.nio.file.Files.writeString(java.nio.file.Path.of(args[0]), "" + server.getAddress().getPort());
+                    var endpoint = java.nio.file.Path.of(args[0]);
+                    var pending = endpoint.resolveSibling("port.pending");
+                    java.nio.file.Files.writeString(pending, "" + server.getAddress().getPort());
+                    java.nio.file.Files.move(pending, endpoint, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
                 }
                 static int status(String path) {
                     if (path.equals("/hit")) {
@@ -206,6 +212,28 @@ class CoverageJavaPlatformTest : BasePlatformTestCase() {
             val scope = CoverageHistory.scopeOf(entry)
             val history = CoverageHistory.getInstance(project)
             click("coverage.mode.traffic")
+            val coveragePanel = UIUtil.findComponentsOfType(panel, EzCrCoveragePanel::class.java).single()
+            val files = UIUtil.findComponentsOfType(coveragePanel, JBList::class.java).single()
+            click("coverage.onlyMissed")
+            assertEquals(0, files.model.size)
+            assertEquals(EzCrBundle.msg("coverage.empty.unknown"), files.emptyText.text)
+
+            // Ordinary Debug must still run with the user's own agent and release EzCR's session slot.
+            val ownAgent = "-javaagent:\"${System.getProperty("ezcr.jacoco.agent")}\"=output=none"
+            config.vmParameters = ownAgent
+            com.intellij.execution.ProgramRunnerUtil.executeConfiguration(setting, DefaultDebugExecutor.getDebugExecutorInstance())
+            PlatformTestUtil.waitWithEventsDispatching("Ordinary Debug with an existing agent did not start", {
+                Files.exists(endpoint) && coverage.problemKey == "coverage.error.duplicate"
+            }, 20)
+            assertEquals(204, call("/hit"))
+            assertEquals(ownAgent, config.vmParameters)
+            assertFalse(history.hasData(scope))
+            assertTrue(coverage.canLaunch())
+            handlers.single().destroyProcess()
+            PlatformTestUtil.waitWithEventsDispatching("Ordinary Debug did not stop", { handlers.single().isProcessTerminated }, 10)
+            Files.delete(endpoint)
+            config.vmParameters = null
+
             click("coverage.debug")
             waitLaunched()
             assertTrue(config.vmParameters.isNullOrEmpty())
@@ -220,6 +248,11 @@ class CoverageJavaPlatformTest : BasePlatformTestCase() {
                 coverage.reportFor(sourceFile)?.state(hitLine) == CoverageLine.EXECUTED
             }, 12)
             assertEquals(CoverageLine.MISSED, coverage.reportFor(sourceFile)?.state(missedLine))
+            assertEquals(1, files.model.size)
+            files.selectedIndex = 0
+            files.actionMap.get("ezcr.openCoverageFile").actionPerformed(null)
+            PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+            assertEquals(missedLine, editor.caretModel.logicalPosition.line)
             assertTrue(editor.markupModel.allHighlighters.any { it.errorStripeTooltip == EzCrBundle.msg("coverage.missed") })
             assertEquals(LineDiffState.CHANGED_UNREVIEWED, reviewService.getSnapshotForVirtualFile(sourceFile)?.stateForLine(hitLine))
             handlers.filter { !it.isProcessTerminated }.forEach { it.destroyProcess() }
@@ -234,6 +267,8 @@ class CoverageJavaPlatformTest : BasePlatformTestCase() {
                 coverage.reportFor(sourceFile)?.state(missedLine) == CoverageLine.EXECUTED
             }, 12)
             assertEquals(CoverageLine.EXECUTED, coverage.reportFor(sourceFile)?.state(hitLine))
+            assertEquals(0, files.model.size)
+            assertEquals(EzCrBundle.msg("coverage.empty.executed"), files.emptyText.text)
             coverage.clear(entry)
             PlatformTestUtil.waitWithEventsDispatching("Manual clear did not remove editor results", {
                 coverage.reportFor(sourceFile) == null

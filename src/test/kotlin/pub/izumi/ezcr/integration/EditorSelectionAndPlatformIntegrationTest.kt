@@ -916,6 +916,17 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 assertEquals(other.branchPair(), panel.branchPairLabel.text)
                 assertEquals(0, panel.fileList.model.size)
                 assertEquals(original.localBranch, gitRepo.currentBranchName)
+                coverage.setMode(EzCrDisplayMode.COVERAGE)
+                try {
+                    val debug = UIUtil.findComponentsOfType(panel, javax.swing.JButton::class.java)
+                        .single { it.text == EzCrBundle.msg("coverage.debug") }
+                    assertFalse("Debug must not start for a different checkout", debug.isEnabled)
+                    assertTrue(UIUtil.findComponentsOfType(panel, JLabel::class.java).any {
+                        it.text == EzCrBundle.msg("projects.checkoutHint", other.localBranch) && it.isVisible
+                    })
+                } finally {
+                    coverage.setMode(EzCrDisplayMode.REVIEW)
+                }
                 val delete = panel.projectMenu()
                     .getChildren(null).single { it.templatePresentation.text == EzCrBundle.msg("projects.delete") }
                 ActionUtil.performActionDumbAwareWithCallbacks(delete, actionEvent)

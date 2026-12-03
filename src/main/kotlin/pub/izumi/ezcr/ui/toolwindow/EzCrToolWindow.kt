@@ -136,7 +136,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
 
     private val coverage = EzCrCoverageService.getInstance(project)
-    private val coveragePanel = EzCrCoveragePanel(project, { displayedProject }, ::showProjectMenu)
+    private val coveragePanel = EzCrCoveragePanel(project, ::showProjectMenu)
     private val modeLayout = CardLayout()
     private val modeContainer = JPanel(modeLayout)
     private val reviewModeButton = javax.swing.JToggleButton().apply {
@@ -152,7 +152,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         reviewModeButton.isSelected = coverage.mode == EzCrDisplayMode.REVIEW
         coverageModeButton.isSelected = coverage.mode == EzCrDisplayMode.COVERAGE
         modeLayout.show(modeContainer, coverage.mode.name)
-        if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
+    }
+
+    private fun refreshCoveragePanel() {
+        if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild(displayedProject, displayedSummary)
     }
 
     init {
@@ -191,7 +194,10 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         installTreeInteractions()
 
         val connection = project.messageBus.connect(this)
-        connection.subscribe(CoverageListener.TOPIC, CoverageListener(::renderDisplayMode))
+        connection.subscribe(CoverageListener.TOPIC, CoverageListener {
+            renderDisplayMode()
+            refreshCoveragePanel()
+        })
         connection.subscribe(EzCrChangeListener.TOPIC, object : EzCrChangeListener {
             override fun onFileListViewModeChanged(mode: FileListViewMode) {
                 applyViewMode(mode)
@@ -202,7 +208,6 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             }
 
             override fun onReviewSummaryUpdated() {
-                if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
                 rebuildView()
             }
 
@@ -817,7 +822,7 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
         displayedProject = entry
         displayedSummary = summary
-        if (coverage.mode == EzCrDisplayMode.COVERAGE) coveragePanel.rebuild()
+        refreshCoveragePanel()
         val label = entry?.displayName() ?: EzCrBundle.msg(if (checkedOut.size > 1) "projects.all" else "projects.select")
         projectButton.text = "$label ▾"
         projectButton.toolTipText = entry?.let { "${it.displayName()} · ${it.repoRoot}" } ?: EzCrBundle.msg("projects.select")
