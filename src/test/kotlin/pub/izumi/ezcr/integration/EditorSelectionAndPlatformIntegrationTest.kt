@@ -55,6 +55,7 @@ import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.model.ReviewBaseline
 import pub.izumi.ezcr.model.BaselineRefreshProgress
 import pub.izumi.ezcr.model.FileListViewMode
+import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.LineDiffState
 import pub.izumi.ezcr.model.UiLanguage
 import pub.izumi.ezcr.service.EzCrProjectService
@@ -82,6 +83,8 @@ import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import java.util.function.Consumer
 import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
 import javax.swing.JProgressBar
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.TreePath
@@ -626,7 +629,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                 val directoryCell = renderer.getTreeCellRendererComponent(
                     toolWindowPanel.fileTree, webDirNode, false, true, false, 0, false
                 ) as SimpleColoredComponent
-                assertTrue(directoryCell.getCharSequence(false).contains("[0/1]"))
+                assertTrue(directoryCell.getCharSequence(false).contains("○  0/1"))
                 val fileCell = renderer.getTreeCellRendererComponent(
                     toolWindowPanel.fileTree,
                     webDirNode.getChildAt(0),
@@ -636,7 +639,7 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
                     1,
                     true
                 ) as SimpleColoredComponent
-                assertTrue(fileCell.getCharSequence(false).contains("[0/1]"))
+                assertTrue(fileCell.getCharSequence(false).contains("○  0/1"))
 
                 // Collapse & expand all directories
                 val webDirPath = TreePath(webDirNode.path)
@@ -988,6 +991,42 @@ class EditorSelectionAndPlatformIntegrationTest : BasePlatformTestCase() {
             vcs.directoryMappings = emptyList()
             PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
             FileUtil.delete(dir)
+        }
+    }
+
+    fun testFileListKeepsProgressVisibleBesideLongPaths() {
+        val panel = EzCrToolWindowPanel(project)
+        try {
+            val path = "src/main/services/CheckoutConfigurationValidatorWithAVeryLongName.java"
+            val original = "src/OldValidator.java"
+            val snapshot = LineReviewDiffEngine.buildSnapshot(
+                repoRootPath = "/repo", relativePath = path, oldRelativePath = original,
+                changeType = FileChangeType.RENAMED, baseline = ReviewBaseline("main"), baseRevision = "a1",
+                baseText = "old", currentText = "new", reviewedLineKeys = emptySet(), reviewedDeletionKeys = emptySet()
+            )
+            val list = panel.fileList
+            assertTrue(list.scrollableTracksViewportWidth)
+            for (width in listOf(320, 620)) {
+                for (selected in listOf(false, true)) {
+                    val row = list.cellRenderer.getListCellRendererComponent(list, snapshot, 0, selected, false) as JPanel
+                    row.setSize(JBUI.scale(width), row.preferredSize.height)
+                    layoutChildren(row)
+                    val labels = UIUtil.findComponentsOfType(row, JLabel::class.java)
+                    val name = labels.single { it.text == path.substringAfterLast('/') }
+                    val count = labels.single { it.text == "○  0/1" }
+                    val diff = labels.single { it.text == "+1  −1" }
+                    val progressBounds = SwingUtilities.convertRectangle(count.parent, count.bounds, row)
+                    val nameBounds = SwingUtilities.convertRectangle(name.parent, name.bounds, row)
+                    assertTrue(nameBounds.width > 0 && nameBounds.maxX < progressBounds.x)
+                    assertTrue(progressBounds.maxX <= row.width && count.width >= count.preferredSize.width)
+                    assertEquals(count.width, diff.width)
+                    if (selected) assertEquals(name.foreground, count.foreground)
+                    assertTrue(row.toolTipText.contains(path) && row.toolTipText.contains(original))
+                    assertTrue(row.accessibleContext.accessibleName.contains(EzCrBundle.msg("tw.file.progress", 0, 1)))
+                }
+            }
+        } finally {
+            Disposer.dispose(panel)
         }
     }
 

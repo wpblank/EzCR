@@ -10,24 +10,18 @@ import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.SimpleToolWindowPanel
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.AnimatedIcon
-import com.intellij.ui.ColoredListCellRenderer
-import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.JBColor
 import com.intellij.ui.ListSpeedSearch
 import com.intellij.ui.PopupHandler
-import com.intellij.ui.SimpleColoredComponent
-import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.TreeSpeedSearch
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
@@ -38,7 +32,6 @@ import com.intellij.util.ui.JBUI
 import pub.izumi.ezcr.git.EzCrGitService
 import pub.izumi.ezcr.i18n.EzCrBundle
 import pub.izumi.ezcr.model.BaselineRefreshProgress
-import pub.izumi.ezcr.model.FileChangeType
 import pub.izumi.ezcr.model.FileListViewMode
 import pub.izumi.ezcr.model.FileReviewSnapshot
 import pub.izumi.ezcr.service.EzCrProjectService
@@ -54,7 +47,6 @@ import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.Font
 import java.awt.Point
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
@@ -62,13 +54,11 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.DefaultListModel
 import javax.swing.GroupLayout
-import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
-import javax.swing.JList
 import javax.swing.JPanel
-import javax.swing.JTree
 import javax.swing.ListSelectionModel
+import javax.swing.ToolTipManager
 import javax.swing.event.TreeExpansionEvent
 import javax.swing.event.TreeExpansionListener
 import javax.swing.tree.DefaultMutableTreeNode
@@ -79,7 +69,9 @@ import javax.swing.tree.TreeSelectionModel
 class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(true, true), Disposable {
 
     private val listModel = DefaultListModel<FileReviewSnapshot>()
-    internal val fileList = JBList(listModel).apply {
+    internal val fileList = object : JBList<FileReviewSnapshot>(listModel) {
+        override fun getScrollableTracksViewportWidth(): Boolean = true
+    }.apply {
         selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         cellRenderer = FileSnapshotCellRenderer()
     }
@@ -159,6 +151,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
             }
         }
 
+        ToolTipManager.sharedInstance().registerComponent(fileList)
+        ToolTipManager.sharedInstance().registerComponent(fileTree)
         installListInteractions()
         installTreeInteractions()
 
@@ -957,144 +951,8 @@ class EzCrToolWindowPanel(private val project: Project) : SimpleToolWindowPanel(
         }
     }
 
-    override fun dispose() {}
-
-    private class FileSnapshotCellRenderer : ColoredListCellRenderer<FileReviewSnapshot>() {
-        override fun customizeCellRenderer(
-            list: JList<out FileReviewSnapshot>,
-            value: FileReviewSnapshot?,
-            index: Int,
-            selected: Boolean,
-            hasFocus: Boolean
-        ) {
-            if (value == null) return
-            ipad = JBUI.insets(3, 8)
-            appendFileSnapshotPresentation(value, selected, FileListViewMode.LIST)
-        }
+    override fun dispose() {
+        ToolTipManager.sharedInstance().unregisterComponent(fileList)
+        ToolTipManager.sharedInstance().unregisterComponent(fileTree)
     }
-
-    private class FileTreeCellRenderer : ColoredTreeCellRenderer() {
-        override fun customizeCellRenderer(
-            tree: JTree,
-            value: Any?,
-            selected: Boolean,
-            expanded: Boolean,
-            leaf: Boolean,
-            row: Int,
-            hasFocus: Boolean
-        ) {
-            val node = value as? DefaultMutableTreeNode ?: return
-            ipad = JBUI.insets(2, 4)
-
-            when (val data = node.userObject) {
-                is EzCrTreeNodeData.DirectoryNode -> {
-                    icon = if (data.isRepoRoot) AllIcons.Vcs.Folders else AllIcons.Nodes.Folder
-                    append(data.displayName, SimpleTextAttributes.REGULAR_ATTRIBUTES)
-                    append(
-                        "  ${EzCrBundle.msg("tw.tree.fileCount", data.totalFiles)}",
-                        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
-                    )
-                    if (data.isFullyReviewed) {
-                        append(
-                            "  [${EzCrBundle.msg("tw.file.reviewedBadge", data.reviewedUnits, data.totalUnits)}]",
-                            SimpleTextAttributes(
-                                SimpleTextAttributes.STYLE_PLAIN,
-                                if (selected) null else EzCrColors.BADGE_REVIEWED_FG
-                            )
-                        )
-                    } else {
-                        append(
-                            "  [${EzCrBundle.msg("tw.tree.pendingBadge", data.reviewedUnits, data.totalUnits)}]",
-                            SimpleTextAttributes(
-                                SimpleTextAttributes.STYLE_BOLD,
-                                if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
-                            )
-                        )
-                    }
-                }
-                is EzCrTreeNodeData.FileNode -> {
-                    icon = fileIconFor(data.fileName)
-                    appendFileSnapshotPresentation(data.snapshot, selected, FileListViewMode.TREE)
-                }
-                else -> {}
-            }
-        }
-
-        private fun fileIconFor(fileName: String): Icon? {
-            if (ApplicationManager.getApplication() == null) return null
-            return FileTypeManager.getInstance().getFileTypeByFileName(fileName).icon
-        }
-    }
-}
-
-private fun SimpleColoredComponent.appendFileSnapshotPresentation(
-    value: FileReviewSnapshot,
-    selected: Boolean,
-    viewMode: FileListViewMode
-) {
-    val (symbol, symbolColor) = when {
-        value.isFullyReviewed -> "✓ " to EzCrColors.BADGE_REVIEWED_FG
-        value.reviewedUnits > 0 -> "◐ " to EzCrColors.BADGE_UNREVIEWED_FG
-        else -> "● " to EzCrColors.BADGE_UNREVIEWED_FG
-    }
-    append(
-        symbol,
-        SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, if (selected) null else symbolColor)
-    )
-
-    val slashIdx = value.relativePath.lastIndexOf('/')
-    val fileName = if (slashIdx >= 0) value.relativePath.substring(slashIdx + 1) else value.relativePath
-    val parentDir = if (slashIdx > 0) value.relativePath.substring(0, slashIdx) else ""
-
-    val nameStyle = when {
-        value.changeType == FileChangeType.DELETED -> SimpleTextAttributes.STYLE_STRIKEOUT
-        !value.isFullyReviewed -> Font.BOLD
-        else -> SimpleTextAttributes.STYLE_PLAIN
-    }
-    append(fileName, SimpleTextAttributes(nameStyle, null))
-    append("  ")
-
-    when {
-        value.changeType == FileChangeType.DELETED && !value.isFullyReviewed -> {
-            append(
-                "[${EzCrBundle.msg("tw.file.deletedBadge")}]",
-                SimpleTextAttributes(
-                    SimpleTextAttributes.STYLE_BOLD,
-                    if (selected) null else EzCrColors.BADGE_DELETED_FG
-                )
-            )
-        }
-        value.isFullyReviewed -> {
-            append(
-                "[${EzCrBundle.msg("tw.file.reviewedBadge", value.reviewedUnits, value.totalReviewableUnits)}]",
-                SimpleTextAttributes(
-                    SimpleTextAttributes.STYLE_PLAIN,
-                    if (selected) null else EzCrColors.BADGE_REVIEWED_FG
-                )
-            )
-        }
-        else -> {
-            val badgeKey = if (viewMode == FileListViewMode.TREE) "tw.tree.pendingBadge" else "tw.file.pendingBadge"
-            append(
-                "[${EzCrBundle.msg(badgeKey, value.reviewedUnits, value.totalReviewableUnits)}]",
-                SimpleTextAttributes(
-                    SimpleTextAttributes.STYLE_BOLD,
-                    if (selected) null else EzCrColors.BADGE_UNREVIEWED_FG
-                )
-            )
-        }
-    }
-
-    if (viewMode == FileListViewMode.LIST && parentDir.isNotEmpty()) {
-        append("  $parentDir", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-    }
-
-    if (value.oldRelativePath != null) {
-        append("  (← ${value.oldRelativePath})", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-    }
-
-    append(
-        "   +${value.addedLinesCount} / -${value.deletedLinesCount}  ",
-        SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES
-    )
 }

@@ -54,6 +54,11 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         changeNotes = """
+            <h3>0.3.5</h3>
+            <ul>
+                <li>Scan filenames and aligned review counts in the file list, with paths and line changes on a second line.</li>
+                <li>Recognize pending, partial, and completed reviews with the same markers in the list and compact directory tree.</li>
+            </ul>
             <h3>0.3.4</h3>
             <ul>
                 <li>Mark or release only the changes touched by each caret or selection, including deletion boundaries.</li>
